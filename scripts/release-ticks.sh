@@ -8,11 +8,6 @@
 set -eu
 
 targets="aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl"
-# TICKS_RELEASE_REPOSITORY and TICKS_RELEASE_REMOTE release to another repository through another
-# remote of the marketplace checkout, as `make release-public` does.
-repository=${TICKS_RELEASE_REPOSITORY:-longbridge/ticks}
-release_remote=${TICKS_RELEASE_REMOTE:-origin}
-release_downloads=https://github.com/$repository/releases/download
 test_support_crate=tickloop-tick-test-support
 download_attempts=6
 upload_attempts=4
@@ -21,6 +16,8 @@ repository_root=$(CDPATH='' cd "$(dirname "$0")/.." && pwd -P)
 dist_directory=$repository_root/dist/ticks
 release_directory=$repository_root/dist/release
 cd "$repository_root"
+repository=$(cat scripts/release-repository)
+release_downloads=https://github.com/$repository/releases/download
 
 fail() {
     echo "$*" >&2
@@ -336,7 +333,7 @@ EOF
         git -C "$checkout" add marketplace.json README.md
         git -C "$checkout" commit --quiet \
             -m "feat: release $released" -m "Built from $source@$commit ($tag)."
-        git -C "$checkout" push --quiet "$release_remote" "HEAD:refs/heads/$branch"
+        git -C "$checkout" push --quiet origin "HEAD:refs/heads/$branch"
         echo "Pushed the marketplace update ($(git -C "$checkout" rev-parse --short HEAD))."
     fi
     summarize "- marketplace.json lists $released."
@@ -357,7 +354,6 @@ verify_release() {
             expected=$(sha256_of "$archives/$name")
             url=$release_downloads/$package-v$version/$name
             attempt=1
-            # The repository is private, so the release assets are read through gh with a token.
             until gh release download "$package-v$version" --repo "$repository" --pattern "$name" \
                 --dir "$scratch" --clobber; do
                 [ "$attempt" -lt "$download_attempts" ] || fail "Could not download $url."

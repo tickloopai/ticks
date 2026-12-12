@@ -5,11 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compareVersions, nextVersion, readProducts, versionChanges } from "./release-versions.mjs";
 
-// TICKS_RELEASE_REPOSITORY and TICKS_RELEASE_REMOTE release to another GitHub repository through
-// another remote, such as `make release-public`.
-const defaultRepository = "longbridge/ticks";
-const expectedRepository = process.env.TICKS_RELEASE_REPOSITORY || defaultRepository;
-const releaseRemote = process.env.TICKS_RELEASE_REMOTE || "origin";
+const expectedRepository = readFileSync(new URL("./release-repository", import.meta.url), "utf8").trim();
+const releaseRemote = "origin";
 const allowedRemoteUrls = new Set([
   `git@github.com:${expectedRepository}`, `git@github.com:${expectedRepository}.git`,
   `ssh://git@github.com/${expectedRepository}`, `ssh://git@github.com/${expectedRepository}.git`,
@@ -89,11 +86,6 @@ function releaseSnapshotIsCurrent(state) {
   const current = preflight();
   if (current.branch !== state.branch) throw new Error("The branch changed during checks; no version commit or release tag was created.");
   return current.commit === state.commit;
-}
-
-function assertReleaseSettings() {
-  if (!/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(expectedRepository)) throw new Error(`TICKS_RELEASE_REPOSITORY must be <owner>/<name>, not ${expectedRepository}.`);
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(releaseRemote)) throw new Error(`TICKS_RELEASE_REMOTE must be a remote name, not ${releaseRemote}.`);
 }
 
 function preflight() {
@@ -272,7 +264,6 @@ try {
   if (modes.length > 1 || publishings.length > 1 || modes.length + publishings.length !== args.length) throw new Error("Usage: [VERSION=X.Y.Z] [TICK_PACKAGES='longbridge futu'] node scripts/release.mjs [--local|--remote] [--check|--dry-run]");
   const mode = modes[0];
   const publishing = publishingFlags[publishings[0]];
-  assertReleaseSettings();
   const releaseLock = acquireReleaseLock();
   try {
     const initial = preflight();
