@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := build
 
-# Use the user's Git credentials to fetch tickloopai/tickloop.
+# tickloopai/tickloop is private: fetch it with the user's Git credentials.
 export CARGO_NET_GIT_FETCH_WITH_CLI := true
 
 TICK_PACKAGES ?= $(notdir $(patsubst %/tick-package.json,%,$(wildcard packages/*/tick-package.json)))

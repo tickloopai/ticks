@@ -19,7 +19,7 @@ repository_root=$(CDPATH='' cd "$(dirname "$0")/.." && pwd -P)
 target_directory=${CARGO_TARGET_DIR:-$repository_root/target}
 dist_directory=$repository_root/dist/ticks
 cd "$repository_root"
-IFS= read -r repository < scripts/release-repository
+repository=$(cat scripts/release-repository)
 release_downloads=https://github.com/$repository/releases/download
 
 host_target() {

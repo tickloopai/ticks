@@ -16,7 +16,7 @@ repository_root=$(CDPATH='' cd "$(dirname "$0")/.." && pwd -P)
 dist_directory=$repository_root/dist/ticks
 release_directory=$repository_root/dist/release
 cd "$repository_root"
-IFS= read -r repository < scripts/release-repository
+repository=$(cat scripts/release-repository)
 release_downloads=https://github.com/$repository/releases/download
 
 fail() {

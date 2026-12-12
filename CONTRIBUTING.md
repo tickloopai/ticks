@@ -6,7 +6,7 @@ Issues and pull requests are welcome. Agent instructions and the repository layo
 
 The packages build with current stable Rust (edition 2024) on macOS and Linux. Linux builds of the released musl targets need `musl-tools` (`musl-gcc`). `make test` needs [cargo-nextest](https://nexte.st) (`cargo install --locked cargo-nextest`) and Node.js for the release script tests.
 
-The packages link the domain-agnostic Tick crates from [tickloopai/tickloop](https://github.com/tickloopai/tickloop) (the Tick protocol and SDK, terminal UI, package credentials and OAuth), fetched by Git from Tickloop's `main` while the Tick protocol is a draft; `Cargo.lock` records the exact commit. To move to Tickloop's latest `main`, run `cargo update -p tickloop-tick-sdk` and commit `Cargo.lock`. The dependency follows the Tick protocol, not Tickloop's release versions: once the protocol is stable, `branch = "main"` becomes the protocol's own tag.
+The packages link the domain-agnostic Tick crates from [tickloopai/tickloop](https://github.com/tickloopai/tickloop) (the Tick protocol and SDK, terminal UI, package credentials and OAuth), fetched by Git from Tickloop's `main` while the Tick protocol is a draft; `Cargo.lock` records the exact commit. tickloopai/tickloop is private, so building needs read access to it through your Git credentials. To move to Tickloop's latest `main`, run `cargo update -p tickloop-tick-sdk` and commit `Cargo.lock`. The dependency follows the Tick protocol, not Tickloop's release versions: once the protocol is stable, `branch = "main"` becomes the protocol's own tag.
 
 ### Building against a local Tickloop
 
@@ -101,6 +101,7 @@ Releases go to the public repository `tickloopai/ticks` through `origin`. Both t
 Use `make release` locally until `tickloopai/ticks` has all the prerequisites for both `make release REMOTE=1` and the **Release** workflow in GitHub Actions.
 
 - Self-hosted runners matching `[self-hosted, Tester, macOS]`, `[self-hosted, Linux]`, `[self-hosted, Packager, ARM64]` and `[self-hosted, Packager, X64]`.
+- Those runners in a runner group limited to `tickloopai/ticks` and its CI and release workflows (`ci.yml`, `release.yml`, `release-ticks.yml`), and the repository's Actions setting requiring approval for workflow runs from fork pull requests of all outside collaborators. The repository is public, so untrusted pull requests must never run on these runners.
 - A `TICKLOOP_TOKEN` repository secret with read access to `tickloopai/tickloop` for Cargo.
 - The `tick-marketplace` environment for the publish job.
 

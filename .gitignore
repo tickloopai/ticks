@@ -1,6 +1,7 @@
 target/
 dist/
 .cargo/config.toml
+.cargo/config.toml.local
 .DS_Store
 !/vendor/
 
