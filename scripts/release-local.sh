@@ -14,7 +14,6 @@
 # machines are TICKS_LINUX_ARM64_MACHINE (default tl-arm) and TICKS_LINUX_X86_64_MACHINE (default
 # tl-x86); a missing toolchain is installed in them. This Mac needs the aarch64-apple-darwin and
 # x86_64-apple-darwin Rust targets and Rosetta, and gh logged in with write access to the repository.
-# publish fetches and pushes the marketplace through TICKS_RELEASE_REMOTE (default origin).
 set -eu
 
 arm64_machine=${TICKS_LINUX_ARM64_MACHINE:-tl-arm}
@@ -23,7 +22,6 @@ mac_targets="aarch64-apple-darwin x86_64-apple-darwin"
 tickloop_releases=https://github.com/tickloopai/homebrew-tap/releases/latest/download
 repository_root=$(CDPATH='' cd "$(dirname "$0")/.." && pwd -P)
 cache_directory=$repository_root/target/release-local
-release_remote=${TICKS_RELEASE_REMOTE:-origin}
 
 fail() {
     echo "$*" >&2
@@ -45,15 +43,15 @@ machine_for() {
 
 # Runs a shell script in a Linux machine, in SOURCE, with its own Cargo target directory. This
 # Mac's ~/.cargo/config.toml is visible there through /Users, so its rustc and C compiler wrappers
-# are cleared. The machines hold no GitHub credentials, so Cargo fetches the private
-# longbridge/tickloop crates through the git CLI with this Mac's gh token, passed per command and
+# are cleared. The machines hold no GitHub credentials, so Cargo fetches the
+# tickloopai/tickloop crates through the git CLI with this Mac's gh token, passed per command and
 # never written there.
 in_machine() {
     machine=$1
     source=$2
     script=$3
     github_token=${github_token:-$(gh auth token)} ||
-        fail "Building in $machine needs gh logged in to fetch longbridge/tickloop."
+        fail "Building in $machine needs gh logged in to fetch tickloopai/tickloop."
     orb -m "$machine" env RUSTC_WRAPPER= HOST_CC=cc HOST_CXX=c++ CC_KNOWN_WRAPPER_CUSTOM= \
         CARGO_NET_GIT_FETCH_WITH_CLI=true GIT_TERMINAL_PROMPT=0 RELEASE_GITHUB_TOKEN="$github_token" \
         GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.https://github.com.helper \
@@ -164,7 +162,7 @@ publish() {
     shift
     cd "$repository_root"
     branch=${RELEASE_BRANCH:-main}
-    git fetch --quiet "$release_remote" "$branch"
+    git fetch --quiet origin "$branch"
     checkout=$(mktemp -d "${TMPDIR:-/tmp}/ticks-marketplace.XXXXXX")
     git worktree add --quiet --detach "$checkout" FETCH_HEAD
     trap 'git worktree remove --force "$checkout" >/dev/null 2>&1 || true; rm -rf "$checkout"' EXIT

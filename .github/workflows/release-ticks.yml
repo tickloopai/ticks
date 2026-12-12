@@ -17,11 +17,11 @@ env:
   CARGO_TERM_COLOR: never
   RELEASE_TAG: ${{ github.ref_name }}
   RELEASE_COMMIT: ${{ github.sha }}
-  # longbridge/tickloop is private: Cargo fetches it through the git CLI with the TICKLOOP_TOKEN secret.
+  # Cargo fetches tickloopai/tickloop through the git CLI with the TICKLOOP_TOKEN secret.
   CARGO_NET_GIT_FETCH_WITH_CLI: true
   GIT_CONFIG_COUNT: 1
-  GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.TICKLOOP_TOKEN }}@github.com/longbridge/tickloop.insteadOf
-  GIT_CONFIG_VALUE_0: https://github.com/longbridge/tickloop
+  GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.TICKLOOP_TOKEN }}@github.com/tickloopai/tickloop.insteadOf
+  GIT_CONFIG_VALUE_0: https://github.com/tickloopai/tickloop
 
 # Each stage is its own job, and each target its own build, so a failed one can be re-run alone ("Re-run failed jobs")
 # without repeating the stages that already passed. A repeated publish keeps the releases an

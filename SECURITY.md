@@ -13,6 +13,6 @@ Include the affected package and version, the steps to reproduce, and the impact
 - The package programs and their handling of tokens, keys and the token file.
 - The release pipeline: archives, their SHA-256 in `marketplace.json`, and the workflows that publish them.
 
-Vulnerabilities in Tickloop itself, including how it stores credentials and installs packages, belong to [longbridge/tickloop](https://github.com/longbridge/tickloop). Issues in a broker's own service or SDK should go to that broker.
+Vulnerabilities in Tickloop itself, including how it stores credentials and installs packages, belong to [tickloopai/tickloop](https://github.com/tickloopai/tickloop). Issues in a broker's own service or SDK should go to that broker.
 
 Only the latest version of each package is supported; fixes ship as a new package version.

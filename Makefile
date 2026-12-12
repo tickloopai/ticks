@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := build
 
-# longbridge/tickloop is private; the git CLI fetches it with the user's Git credentials.
+# Use the user's Git credentials to fetch tickloopai/tickloop.
 export CARGO_NET_GIT_FETCH_WITH_CLI := true
 
 TICK_PACKAGES ?= $(notdir $(patsubst %/tick-package.json,%,$(wildcard packages/*/tick-package.json)))

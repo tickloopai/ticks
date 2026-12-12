@@ -6,16 +6,16 @@ Issues and pull requests are welcome. Agent instructions and the repository layo
 
 The packages build with current stable Rust (edition 2024) on macOS and Linux. Linux builds of the released musl targets need `musl-tools` (`musl-gcc`). `make test` needs [cargo-nextest](https://nexte.st) (`cargo install --locked cargo-nextest`) and Node.js for the release script tests.
 
-The packages link the domain-agnostic Tick crates from [longbridge/tickloop](https://github.com/longbridge/tickloop) (the Tick protocol and SDK, terminal UI, package credentials and OAuth), fetched by Git from Tickloop's `main` while the Tick protocol is a draft; `Cargo.lock` records the exact commit. To move to Tickloop's latest `main`, run `cargo update -p tickloop-tick-sdk` and commit `Cargo.lock`. The dependency follows the Tick protocol, not Tickloop's release versions: once the protocol is stable, `branch = "main"` becomes the protocol's own tag.
+The packages link the domain-agnostic Tick crates from [tickloopai/tickloop](https://github.com/tickloopai/tickloop) (the Tick protocol and SDK, terminal UI, package credentials and OAuth), fetched by Git from Tickloop's `main` while the Tick protocol is a draft; `Cargo.lock` records the exact commit. To move to Tickloop's latest `main`, run `cargo update -p tickloop-tick-sdk` and commit `Cargo.lock`. The dependency follows the Tick protocol, not Tickloop's release versions: once the protocol is stable, `branch = "main"` becomes the protocol's own tag.
 
 ### Building against a local Tickloop
 
 ```sh
-git clone https://github.com/longbridge/tickloop ../tickloop
+git clone https://github.com/tickloopai/tickloop ../tickloop
 cp .cargo/config.toml.example .cargo/config.toml
 ```
 
-`.cargo/config.toml` is ignored by Git. Lock entries resolved through it are not valid for CI, so remove it and run `cargo update -p tickloop-tick-sdk` before committing `Cargo.lock`. Changes the domain-agnostic Tick crates need go to longbridge/tickloop first.
+`.cargo/config.toml` is ignored by Git. Lock entries resolved through it are not valid for CI, so remove it and run `cargo update -p tickloop-tick-sdk` before committing `Cargo.lock`. Changes the domain-agnostic Tick crates need go to tickloopai/tickloop first.
 
 ## Checks
 
@@ -38,7 +38,7 @@ TICKLOOP_CONFIG_DIR=$(mktemp -d) NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1
 
 ## Tick screens in cards and full screen
 
-Tickloop shows a hosted Tick as a card in the Ticks group of its Monitor, or full screen in `tickloop attach`, and the user's keys go straight to the Tick while its card or full-screen view has the keyboard; the rules are in the `screen` section of `tick/protocol/SPECIFICATION.md` in longbridge/tickloop. Every financial Tick runs through `runtime::run` in `market/views/src/runtime.rs`, which implements the shared parts below, so a view only has to lay itself out and use its keys as described here.
+Tickloop shows a hosted Tick as a card in the Ticks group of its Monitor, or full screen in `tickloop attach`, and the user's keys go straight to the Tick while its card or full-screen view has the keyboard; the rules are in the `screen` section of `tick/protocol/SPECIFICATION.md` in tickloopai/tickloop. Every financial Tick runs through `runtime::run` in `market/views/src/runtime.rs`, which implements the shared parts below, so a view only has to lay itself out and use its keys as described here.
 
 - **Frame.** The runtime draws a whole frame around every view and hands the view only what is inside it, so nothing a view draws can show outside the frame. The top edge carries only the title the view gives through `ViewState::title`, as the Monitor's row already shows when the Tick updates; the bottom edge carries the Help and Quit keys on its right and the last error on its left, and the keys give way to the help key alone before what the left says is cut. No row goes to a title or a status of its own. A view whose content is bordered cards (Quote, Watchlist) draws no frame (`LiveView::framed`): its cards fill the screen, and the last card shown carries the bottom edge's labels, led by which cards show when not all fit. The Monitor already names the Tick and its symbols, so a title leaves out the view's name (no `Quotes`, `News · Market`) and keeps what tells this view apart, such as the period, group, account or mode; it must fit whole on a 30-column frame (`runtime::frame_title_columns`), so give each view a shorter fallback rather than let it be cut.
 - **Width.** A card is 40 columns unless the user narrows it, down to 30 (`MINIMUM_PANEL_COLUMNS`), its frame included. Lay every view out for 30 columns: give up secondary columns and shorten names and key hints first (`draw_table` column priorities, `fit_hints`, `pack_fields`). Scrolling over the minimum layout is only the fallback for a Panel smaller than the minimum.
@@ -96,7 +96,13 @@ make release REMOTE=1                          # the same, but GitHub Actions ch
 node scripts/release.mjs --check               # preview; changes nothing
 ```
 
-Releases go to `tickloopai/ticks` through the `origin` remote, which must point there. `TICKS_RELEASE_REPOSITORY` and `TICKS_RELEASE_REMOTE` select another repository and remote for every release script.
+Releases go to the public repository `tickloopai/ticks` through `origin`. Both the fetch and push URLs must point there.
+
+Use `make release` locally until `tickloopai/ticks` has all the prerequisites for both `make release REMOTE=1` and the **Release** workflow in GitHub Actions.
+
+- Self-hosted runners matching `[self-hosted, Tester, macOS]`, `[self-hosted, Linux]`, `[self-hosted, Packager, ARM64]` and `[self-hosted, Packager, X64]`.
+- A `TICKLOOP_TOKEN` repository secret with read access to `tickloopai/tickloop` for Cargo.
+- The `tick-marketplace` environment for the publish job.
 
 Each release is one `<package>-v<version>` tag carrying `tick-<package>-<version>-<target>.tar.gz` for all four targets. Versions come from each package's `Cargo.toml`, kept in step with its `tick-package.json` and `Cargo.lock`, independently of other packages and of Tickloop. A version must be newer than the package's existing tags and its `marketplace.json` entry.
 
@@ -111,13 +117,13 @@ Pushing a tag starts nothing by itself. The release workflow, one package at a t
 0. CI: the full suite on macOS and Linux (`.github/workflows/ci.yml`). Pushes and pull requests do not start CI, to save hosted runners; run `make check` locally, or start CI by hand from the Actions tab.
 1. Build and check, once per target on a runner of that architecture (the self-hosted `Packager` Mac for both macOS targets, the x86_64 one under Rosetta; the self-hosted `Packager` X64 machine and GitHub's `ubuntu-24.04-arm` for Linux): build the program, check the archive's contents, its architecture (and on Linux that it is statically linked), the ad-hoc signature on macOS, that `--help` runs and `--version` reports the version, and install it with the latest released Tickloop for that runner.
 2. Publish, only after all four targets built: create the package's Release on its tag with every target's archive (completing a Release an earlier attempt left part way), then commit the updated `marketplace.json` and the README's "Packages" section to the default branch. A Release that already exists with the same archive is kept; a different archive is refused, and `marketplace.json` never moves to an older version.
-3. Verify: download every asset through `gh` (the repository is private) and compare its SHA-256.
+3. Verify: download every asset through `gh` and compare its SHA-256.
 
 If a stage fails, fix the cause and re-run the failed jobs; do not release again to bump versions. The job log prints the commands that finish or withdraw a partial release.
 
 A new target is added in `targets` of `scripts/release-ticks.sh`, the build matrix of `release-ticks.yml` and `host_target` of `scripts/package-ticks.sh`.
 
-Repository settings: the publish job writes with the workflow's own `GITHUB_TOKEN` (it requests `contents: write`), so no secret is needed; if the default branch is protected, let `github-actions[bot]` push to it. The publish job runs in the `tick-marketplace` environment, where you can require reviewers. `longbridge/tickloop` is private, so the workflows fetch the Tick crates with the `TICKLOOP_TOKEN` repository secret, a token that can read it; locally, the Makefile sets `CARGO_NET_GIT_FETCH_WITH_CLI=true` so Cargo uses your Git credentials (plain `cargo` commands need it set too).
+The publish job uses the workflow's own `GITHUB_TOKEN` with `contents: write`. If the default branch is protected, allow `github-actions[bot]` to push to it. You can require reviewers in the `tick-marketplace` environment. Locally, the Makefile sets `CARGO_NET_GIT_FETCH_WITH_CLI=true` so Cargo uses your Git credentials (plain `cargo` commands need it set too).
 
 ## License
 

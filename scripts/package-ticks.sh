@@ -12,7 +12,6 @@
 # signs only arm64 ones by itself.
 set -eu
 
-release_downloads=https://github.com/${TICKS_RELEASE_REPOSITORY:-tickloopai/ticks}/releases/download
 # The license, the third-party notices and the license copies they name, which every package carries.
 license_notices="LICENSE THIRD_PARTY_NOTICES.md licenses vendor/longbridge-oauth/LICENSE-MIT
 vendor/longbridge-oauth/LICENSE-APACHE vendor/longbridge-oauth/README.md"
@@ -20,6 +19,8 @@ repository_root=$(CDPATH='' cd "$(dirname "$0")/.." && pwd -P)
 target_directory=${CARGO_TARGET_DIR:-$repository_root/target}
 dist_directory=$repository_root/dist/ticks
 cd "$repository_root"
+IFS= read -r repository < scripts/release-repository
+release_downloads=https://github.com/$repository/releases/download
 
 host_target() {
     case "$(uname -s)-$(uname -m)" in
