@@ -9,8 +9,8 @@ set -eu
 
 targets="aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl"
 # TICKS_RELEASE_REPOSITORY and TICKS_RELEASE_REMOTE release to another repository through another
-# remote of the marketplace checkout, as `make release-public` does.
-repository=${TICKS_RELEASE_REPOSITORY:-longbridge/ticks}
+# remote of the marketplace checkout.
+repository=${TICKS_RELEASE_REPOSITORY:-tickloopai/ticks}
 release_remote=${TICKS_RELEASE_REMOTE:-origin}
 release_downloads=https://github.com/$repository/releases/download
 test_support_crate=tickloop-tick-test-support

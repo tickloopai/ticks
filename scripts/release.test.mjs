@@ -9,7 +9,7 @@ import { nextVersion, readProducts, versionChanges } from "./release-versions.mj
 
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 const releaseScript = join(scriptDirectory, "release.mjs");
-const expectedRepository = readFileSync(releaseScript, "utf8").match(/^const defaultRepository = "([^"]+)";$/m)[1];
+const expectedRepository = "tickloopai/ticks";
 const realGit = spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim();
 const shellQuote = text => `'${text.replaceAll("'", "'\\''")}'`;
 

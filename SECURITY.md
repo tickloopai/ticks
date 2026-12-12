@@ -4,7 +4,7 @@ The Tick packages handle broker credentials: `longbridge` reads and renews OAuth
 
 ## Reporting a vulnerability
 
-Report it through [GitHub Security Advisories](https://github.com/longbridge/ticks/security/advisories/new) on this repository. Do not open a public issue, and do not include real tokens, keys or account data in the report.
+Report it through [GitHub Security Advisories](https://github.com/tickloopai/ticks/security/advisories/new) on this repository. Do not open a public issue, and do not include real tokens, keys or account data in the report.
 
 Include the affected package and version, the steps to reproduce, and the impact you observed. We will acknowledge the report, keep you informed while we investigate, and credit you in the advisory if you wish.
 

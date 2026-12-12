@@ -7,7 +7,7 @@ exclude = ["vendor/*"]
 edition = "2024"
 publish = false
 license = "MIT"
-repository = "https://github.com/longbridge/ticks"
+repository = "https://github.com/tickloopai/ticks"
 
 # Tick crates from the Tickloop repository. The Tick protocol is still a draft, so these follow
 # longbridge/tickloop main (draft = latest); Cargo.lock records the exact commit every build uses.

@@ -6,8 +6,8 @@ import { join } from "node:path";
 import { compareVersions, nextVersion, readProducts, versionChanges } from "./release-versions.mjs";
 
 // TICKS_RELEASE_REPOSITORY and TICKS_RELEASE_REMOTE release to another GitHub repository through
-// another remote, such as `make release-public`.
-const defaultRepository = "longbridge/ticks";
+// another remote.
+const defaultRepository = "tickloopai/ticks";
 const expectedRepository = process.env.TICKS_RELEASE_REPOSITORY || defaultRepository;
 const releaseRemote = process.env.TICKS_RELEASE_REMOTE || "origin";
 const allowedRemoteUrls = new Set([
