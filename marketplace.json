@@ -76,24 +76,24 @@
     },
     {
       "name": "tickloop",
-      "version": "0.1.9",
+      "version": "0.1.10",
       "description": "Official Tickloop Ticks: the Reader for original financial documents from URLs or local files",
       "downloads": {
         "aarch64-apple-darwin": {
-          "url": "https://github.com/tickloopai/ticks/releases/download/tickloop-v0.1.9/tick-tickloop-0.1.9-aarch64-apple-darwin.tar.gz",
-          "sha256": "4e4ae240de557731acddaf4fb43a7df7042055857747421726cb0565da430b51"
+          "url": "https://github.com/tickloopai/ticks/releases/download/tickloop-v0.1.10/tick-tickloop-0.1.10-aarch64-apple-darwin.tar.gz",
+          "sha256": "1f1fd733ad1cbb14307c72861fc1efb67e6ddc9a2902f7e6395e912e52394d37"
         },
         "x86_64-apple-darwin": {
-          "url": "https://github.com/tickloopai/ticks/releases/download/tickloop-v0.1.9/tick-tickloop-0.1.9-x86_64-apple-darwin.tar.gz",
-          "sha256": "abb67f1c5fab3e4fabfbe96c58013ed0fffdc49a1cec78635d7276153a47c680"
+          "url": "https://github.com/tickloopai/ticks/releases/download/tickloop-v0.1.10/tick-tickloop-0.1.10-x86_64-apple-darwin.tar.gz",
+          "sha256": "dbee8f012e4093a232f939577885f7f99dd894cf57dc13c2c5bca6050b37a543"
         },
         "aarch64-unknown-linux-musl": {
-          "url": "https://github.com/tickloopai/ticks/releases/download/tickloop-v0.1.9/tick-tickloop-0.1.9-aarch64-unknown-linux-musl.tar.gz",
-          "sha256": "9f8538d3f300706aab720c1b8a3f6574e6aaab9b886b46dcf024b789e0ab242b"
+          "url": "https://github.com/tickloopai/ticks/releases/download/tickloop-v0.1.10/tick-tickloop-0.1.10-aarch64-unknown-linux-musl.tar.gz",
+          "sha256": "0c310397683e8f3a32e9a1463dd1fb8f03b45ca455777161042a2a5661a5fc6f"
         },
         "x86_64-unknown-linux-musl": {
-          "url": "https://github.com/tickloopai/ticks/releases/download/tickloop-v0.1.9/tick-tickloop-0.1.9-x86_64-unknown-linux-musl.tar.gz",
-          "sha256": "300f3f02b097467ccad0d474483ba91a4d95b3f5352ac7e625ae629dadb28469"
+          "url": "https://github.com/tickloopai/ticks/releases/download/tickloop-v0.1.10/tick-tickloop-0.1.10-x86_64-unknown-linux-musl.tar.gz",
+          "sha256": "de7e1fbd2281d251796abeaf8aac1f62e889c9b137c3ede62280b60f191e4a60"
         }
       }
     }
