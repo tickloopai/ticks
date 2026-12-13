@@ -1,4 +1,4 @@
-# Build against a sibling Tickloop checkout instead of the commit locked in Cargo.lock, for
+# Build against a sibling Tickloop checkout instead of the pin in Cargo.toml and Cargo.lock, for
 # changes that span both repositories:
 #
 #   git clone https://github.com/tickloopai/tickloop ../tickloop

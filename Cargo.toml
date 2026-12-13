@@ -9,10 +9,9 @@ publish = false
 license = "MIT"
 repository = "https://github.com/tickloopai/ticks"
 
-# Tick crates from the Tickloop repository. The Tick protocol is still a draft, so these follow
-# tickloopai/tickloop main (draft = latest); Cargo.lock records the exact commit every build uses.
-# Move to the latest with `cargo update -p tickloop-tick-sdk` and commit Cargo.lock. Keep
-# [patch.crates-io] on the same branch. To build against a local checkout, see
+# Tick crates from the Tickloop repository, pinned to a release tag or a full commit; Cargo.lock
+# records the commit every build uses. Move the pin with `make bump-tickloop VERSION=X.Y.Z|<commit>|main`,
+# which also pins the crossterm patch below. To build against a local checkout, see
 # .cargo/config.toml.example.
 [workspace.dependencies]
 tickloop-tick-oauth = { git = "https://github.com/tickloopai/tickloop", branch = "main" }

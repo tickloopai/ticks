@@ -6,7 +6,15 @@ Issues and pull requests are welcome. Agent instructions and the repository layo
 
 The packages build with current stable Rust (edition 2024) on macOS and Linux. Linux builds of the released musl targets need `musl-tools` (`musl-gcc`). `make test` needs [cargo-nextest](https://nexte.st) (`cargo install --locked cargo-nextest`) and Node.js for the release script tests.
 
-The packages link the domain-agnostic Tick crates from [tickloopai/tickloop](https://github.com/tickloopai/tickloop) (the Tick protocol and SDK, terminal UI, package credentials and OAuth), fetched by Git from Tickloop's `main` while the Tick protocol is a draft; `Cargo.lock` records the exact commit. tickloopai/tickloop is private, so building needs read access to it through your Git credentials. To move to Tickloop's latest `main`, run `cargo update -p tickloop-tick-sdk` and commit `Cargo.lock`. The dependency follows the Tick protocol, not Tickloop's release versions: once the protocol is stable, `branch = "main"` becomes the protocol's own tag.
+The packages link the domain-agnostic Tick crates from [tickloopai/tickloop](https://github.com/tickloopai/tickloop) (the Tick protocol and SDK, terminal UI, package credentials and OAuth), fetched by Git and pinned in `Cargo.toml` to a Tickloop release tag (`tag = "vX.Y.Z"`) or a full commit (`rev`); `Cargo.lock` records the commit. tickloopai/tickloop is private, so building needs read access to it through your Git credentials. Move the pin with `make bump-tickloop`, which rewrites every Tickloop dependency in `Cargo.toml`, updates `Cargo.lock`, checks that every Tickloop package resolves to the pin and commits both files; it refuses to start while either has uncommitted changes:
+
+```sh
+make bump-tickloop VERSION=0.3.0   # Tickloop's v0.3.0 tag
+make bump-tickloop VERSION=<commit> # a full 40-character commit pushed to tickloopai/tickloop
+make bump-tickloop VERSION=main    # the head of Tickloop's main: its release tag when one names it, else the commit
+```
+
+Run `make check` after a bump; a new Tickloop can change the Tick crates' interfaces.
 
 ### Building against a local Tickloop
 
@@ -93,10 +101,11 @@ make release                                   # every package, each from its ow
 make release TICK_PACKAGES=longbridge          # only longbridge
 VERSION=0.3.0 make release TICK_PACKAGES=futu  # an explicit, higher version
 make release REMOTE=1                          # the same, but GitHub Actions checks, builds and publishes
+make release HARNESS=main                      # first pin and commit the head of Tickloop's main (make bump-tickloop VERSION=main)
 node scripts/release.mjs --check               # preview; changes nothing
 ```
 
-Releases go to the public repository `tickloopai/ticks` through `origin`. Both the fetch and push URLs must point there.
+`HARNESS=main` commits the pin to the release branch before the release takes its snapshot, so the pin ships with the version commit; the release itself runs no tests, so prefer `make bump-tickloop` and `make check` first when the new Tickloop is not yet checked. Releases go to the public repository `tickloopai/ticks` through `origin`. Both the fetch and push URLs must point there.
 
 Use `make release` locally until `tickloopai/ticks` has all the prerequisites for both `make release REMOTE=1` and the **Release** workflow in GitHub Actions.
 

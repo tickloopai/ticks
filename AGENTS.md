@@ -40,7 +40,7 @@ The official Tick marketplace for Tickloop and the source of its Tick packages. 
 
 Dependency boundaries:
 
-- Only domain-agnostic crates come from tickloopai/tickloop: `tickloop-tick-{oauth,oauth-test-server,packages,protocol,sdk}`, `tickloop-ui` and the `crossterm` patch, by Git from `branch = "main"`; `Cargo.lock` holds the exact commit. Track the Tick protocol, never Tickloop's app versions. Tickloop must never depend on this repository.
+- Only domain-agnostic crates come from tickloopai/tickloop: `tickloop-tick-{oauth,oauth-test-server,packages,protocol,sdk}`, `tickloop-ui` and the `crossterm` patch, by Git, pinned to a Tickloop release tag or a full commit in `Cargo.toml` with `make bump-tickloop` (never by hand); `Cargo.lock` holds the commit. Tickloop must never depend on this repository.
 - Changes to the domain-agnostic Tick crates go to tickloopai/tickloop first; financial Tick and provider changes belong in `market/` here. For cross-repo work use `.cargo/config.toml.example`; see "Building against a local Tickloop" in CONTRIBUTING.md.
 - Packages depend on `market/` crates, never on each other; `market/provider` depends on no other workspace crate.
 

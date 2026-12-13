@@ -9,8 +9,24 @@ TICKLOOP ?= tickloop
 # a development Tickloop opens.
 TICKLOOP_DEV_CONFIG_DIR ?= $(HOME)/.tickloop-dev
 HOST_TARGET := $(shell scripts/package-ticks.sh --host-target)
+# HARNESS=main on make release: pins Tickloop to the head of its main (make bump-tickloop VERSION=main) and commits the
+# pin to this branch, then releases that commit. Command line only, so a leftover export cannot change a release.
+HARNESS :=
+ifneq ($(HARNESS),)
+ifneq ($(HARNESS),main)
+$(error HARNESS takes only main (HARNESS=main))
+endif
+ifeq ($(filter release,$(MAKECMDGOALS)),)
+$(error HARNESS=main pins Tickloop for make release only; make bump-tickloop VERSION=main pins it on its own)
+endif
+endif
+ifneq ($(filter bump-tickloop,$(MAKECMDGOALS)),)
+ifeq ($(strip $(VERSION)),)
+$(error Usage: make bump-tickloop VERSION=X.Y.Z, a full commit, or VERSION=main for the head of Tickloop's main)
+endif
+endif
 
-.PHONY: build test check package-ticks dev-ticks release
+.PHONY: build test check package-ticks dev-ticks bump-tickloop release
 
 build:
 	cargo build --locked --workspace --bins
@@ -46,9 +62,16 @@ dev-ticks:
 			"$(TICKLOOP)" tick install --path "dist/ticks/$(HOST_TARGET)/$$package" || exit 1; \
 	done
 
+## Pin the Tickloop crates in Cargo.toml and Cargo.lock and commit both: VERSION=X.Y.Z (its vX.Y.Z tag), a full
+## commit pushed to GitHub, or VERSION=main for the head of Tickloop's main (its release tag when one names it).
+bump-tickloop:
+	node scripts/bump-tickloop.mjs '$(VERSION)'
+
 ## Release each selected Tick package: build every target on this Mac and the OrbStack Linux machines
 ## (no tests: run scripts/release-local.sh check . first), then commit the versions, push one
 ## <package>-vX.Y.Z tag each, publish and update the marketplace from here. REMOTE=1 pushes the tags and lets GitHub Actions check, build and publish.
+## HARNESS=main first pins and commits the head of Tickloop's main.
 ## Select with TICK_PACKAGES="longbridge futu"; preview with: node scripts/release.mjs --check
 release:
+	$(if $(HARNESS),node scripts/bump-tickloop.mjs main)
 	@node scripts/release.mjs $(if $(filter 1,$(REMOTE)),--remote,--local)
