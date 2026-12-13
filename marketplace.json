@@ -30,24 +30,24 @@
     },
     {
       "name": "futu",
-      "version": "0.2.13",
+      "version": "0.2.14",
       "description": "Futu OpenD option chains, option pricing and implied volatility",
       "downloads": {
         "aarch64-apple-darwin": {
-          "url": "https://github.com/tickloopai/ticks/releases/download/futu-v0.2.13/tick-futu-0.2.13-aarch64-apple-darwin.tar.gz",
-          "sha256": "8db97fb613350033454096fba730abaea5e7e25da8b5c30a5852a037d54c72bc"
+          "url": "https://github.com/tickloopai/ticks/releases/download/futu-v0.2.14/tick-futu-0.2.14-aarch64-apple-darwin.tar.gz",
+          "sha256": "12c6999d952fba41ee90aa8f0d6e975d00ea145bd0424de8d47ac9d810c99f6e"
         },
         "x86_64-apple-darwin": {
-          "url": "https://github.com/tickloopai/ticks/releases/download/futu-v0.2.13/tick-futu-0.2.13-x86_64-apple-darwin.tar.gz",
-          "sha256": "25a4d30efbed4288572968d061c5a032687b578747c44ed7168de73c8d406a66"
+          "url": "https://github.com/tickloopai/ticks/releases/download/futu-v0.2.14/tick-futu-0.2.14-x86_64-apple-darwin.tar.gz",
+          "sha256": "6a3e3fc272212dd378bfff9ee43d8d29b71d00c0a40e1b61a3ae3ab0e9f98db2"
         },
         "aarch64-unknown-linux-musl": {
-          "url": "https://github.com/tickloopai/ticks/releases/download/futu-v0.2.13/tick-futu-0.2.13-aarch64-unknown-linux-musl.tar.gz",
-          "sha256": "c16369c08147b11c3a4cb02133f35e8b5c2b82cdd8922d4091cd392d60750ffa"
+          "url": "https://github.com/tickloopai/ticks/releases/download/futu-v0.2.14/tick-futu-0.2.14-aarch64-unknown-linux-musl.tar.gz",
+          "sha256": "9f12b18264042ced4d84726618d6fbc1c96070681580590d0c177d21c2914bf6"
         },
         "x86_64-unknown-linux-musl": {
-          "url": "https://github.com/tickloopai/ticks/releases/download/futu-v0.2.13/tick-futu-0.2.13-x86_64-unknown-linux-musl.tar.gz",
-          "sha256": "06963e83faed112956f8376526789f887461a4492544fca9910aae340270203a"
+          "url": "https://github.com/tickloopai/ticks/releases/download/futu-v0.2.14/tick-futu-0.2.14-x86_64-unknown-linux-musl.tar.gz",
+          "sha256": "bc4fd6ffd4f5d759cf1ff719dbeac121b00b75d641c797d81cc13f79aaa896a9"
         }
       }
     },
