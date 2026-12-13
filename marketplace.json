@@ -53,24 +53,24 @@
     },
     {
       "name": "longbridge",
-      "version": "0.2.13",
+      "version": "0.2.14",
       "description": "Longbridge quotes, watchlist, kline, positions, news, earnings and community posts",
       "downloads": {
         "aarch64-apple-darwin": {
-          "url": "https://github.com/tickloopai/ticks/releases/download/longbridge-v0.2.13/tick-longbridge-0.2.13-aarch64-apple-darwin.tar.gz",
-          "sha256": "5d9a1f8c8512d79e787e15c20ab93a3bcbe9c857133433c2f3a2ce5e54944a1e"
+          "url": "https://github.com/tickloopai/ticks/releases/download/longbridge-v0.2.14/tick-longbridge-0.2.14-aarch64-apple-darwin.tar.gz",
+          "sha256": "2992055dbf6e02e613f25cfa7d6c15b441952657004bd1af90d6bcbd2f731cbf"
         },
         "x86_64-apple-darwin": {
-          "url": "https://github.com/tickloopai/ticks/releases/download/longbridge-v0.2.13/tick-longbridge-0.2.13-x86_64-apple-darwin.tar.gz",
-          "sha256": "edc46bb4b04277b0c8756c13d169a5977654d01b9aae958644650f4241b87aaa"
+          "url": "https://github.com/tickloopai/ticks/releases/download/longbridge-v0.2.14/tick-longbridge-0.2.14-x86_64-apple-darwin.tar.gz",
+          "sha256": "f06851dd2c51bdd01df7ff697ad979fcfe43a26ea136e5d2d147653cf3ca8c63"
         },
         "aarch64-unknown-linux-musl": {
-          "url": "https://github.com/tickloopai/ticks/releases/download/longbridge-v0.2.13/tick-longbridge-0.2.13-aarch64-unknown-linux-musl.tar.gz",
-          "sha256": "8c7a302e6e2c7d8db201db1e2278d091dd359c58cbd3f55aa824191d61f73ae2"
+          "url": "https://github.com/tickloopai/ticks/releases/download/longbridge-v0.2.14/tick-longbridge-0.2.14-aarch64-unknown-linux-musl.tar.gz",
+          "sha256": "868f8aa493fd62a31ea00dc791f602d434569b97ae12fb734b5500031e59eb72"
         },
         "x86_64-unknown-linux-musl": {
-          "url": "https://github.com/tickloopai/ticks/releases/download/longbridge-v0.2.13/tick-longbridge-0.2.13-x86_64-unknown-linux-musl.tar.gz",
-          "sha256": "f45286f3fb73a8612125877c2113ed0a407024c65205e715a2db93015babf90a"
+          "url": "https://github.com/tickloopai/ticks/releases/download/longbridge-v0.2.14/tick-longbridge-0.2.14-x86_64-unknown-linux-musl.tar.gz",
+          "sha256": "42250e48a5b531869be366cb386b0f2bd3df8b079278ced1c268869855274a74"
         }
       }
     },
