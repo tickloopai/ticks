@@ -7,24 +7,24 @@
   "packages": [
     {
       "name": "browser",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "description": "The Agent's tabs in your own Chrome, Chromium or Edge through the Tickloop browser extension",
       "downloads": {
         "aarch64-apple-darwin": {
-          "url": "https://github.com/tickloopai/ticks/releases/download/browser-v0.1.1/tick-browser-0.1.1-aarch64-apple-darwin.tar.gz",
-          "sha256": "253894041080205af5397f2d6eef45898f80cc61b55fa90f68675698cb26e46b"
+          "url": "https://github.com/tickloopai/ticks/releases/download/browser-v0.1.2/tick-browser-0.1.2-aarch64-apple-darwin.tar.gz",
+          "sha256": "da9c3068f07d7619f2e13c0c75a7041a0d4b8928c9b241265d0c090c691fefe4"
         },
         "x86_64-apple-darwin": {
-          "url": "https://github.com/tickloopai/ticks/releases/download/browser-v0.1.1/tick-browser-0.1.1-x86_64-apple-darwin.tar.gz",
-          "sha256": "14f64c7d9e367e4b47ecad30805757dbe3eeca8ed5320b55e3a12b7168d01e39"
+          "url": "https://github.com/tickloopai/ticks/releases/download/browser-v0.1.2/tick-browser-0.1.2-x86_64-apple-darwin.tar.gz",
+          "sha256": "2022a65a6395c32469dbf6461b3f99a27ba5c7987a50dbbda3ab046a387d1716"
         },
         "aarch64-unknown-linux-musl": {
-          "url": "https://github.com/tickloopai/ticks/releases/download/browser-v0.1.1/tick-browser-0.1.1-aarch64-unknown-linux-musl.tar.gz",
-          "sha256": "0241f1b1f74ab0a954eba1bac882c8700716ee97904cba7c6e61176404240640"
+          "url": "https://github.com/tickloopai/ticks/releases/download/browser-v0.1.2/tick-browser-0.1.2-aarch64-unknown-linux-musl.tar.gz",
+          "sha256": "8496a6dbe4ea78f262f1f3995cc56051fc2baf81757583651922319de3d2c2a0"
         },
         "x86_64-unknown-linux-musl": {
-          "url": "https://github.com/tickloopai/ticks/releases/download/browser-v0.1.1/tick-browser-0.1.1-x86_64-unknown-linux-musl.tar.gz",
-          "sha256": "c42a85635810e4848e318a1453a609de906fb30dd80e24dc5b2cc19e1f9734d5"
+          "url": "https://github.com/tickloopai/ticks/releases/download/browser-v0.1.2/tick-browser-0.1.2-x86_64-unknown-linux-musl.tar.gz",
+          "sha256": "591cf3a6a522d23c4d2d39bf279ae8a0b5afb9d0aa6f2095b9566998bfb5332f"
         }
       }
     },
