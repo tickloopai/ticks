@@ -595,9 +595,9 @@ chosen last and for the one that is waited for. The extension learns its compute
 after it starts, so a browser of this computer can be there twice until then.
 
 A browser the Daemon lists that also serves a socket here is
-there once, and is used through its own socket. Only while the Tick uses it through the Daemon already
-does it stay there, until that ends; and when its own host went away for more than 15 seconds while the Daemon has it, the
-session goes on through the Daemon.
+there once, and is used through its own socket, unless the Tick uses it through the Daemon already. The Tick never changes
+from one way to the other by itself: the extension keeps the tabs of a session and the user's stop by the way and the
+session, so a change would lose the tabs and pass over the stop.
 
 It takes the one chosen last as soon as it is connected. Otherwise it decides once every host it found has said who its
 browser is and half a second has passed since the first one, so that it does not take one for the only one because it
@@ -609,7 +609,14 @@ Tickloop's config root, from which a Tick opened later takes it. Changing it in 
 are, so two Chats can use two browsers.
 
 **Once a Tick uses a browser it never goes on in another by itself.** When that browser goes away, `connection` is `lost`
-and names it, and the Tick waits for the same browser, however long that takes; it opens its session there again by itself unless the remote computer had no name. In that case the user must choose again.
+and names it, and the Tick waits, however long that takes. It opens its session again by itself only in what is certainly
+the same browser, reached the same way as before: through a host on this computer, or through the Daemon. Otherwise the
+user chooses again, and the `hint` says so:
+
+- the browser was on another computer without a name, or a copy with its `id` was connected on this computer beside it; or
+- the same browser is there the other way. It is then one of the other `browsers`; once the first way is back before the
+  user chose, the session goes on there.
+
 For the first 15 seconds the `hint` says to wait a moment, as after a lost connection, and then to tell the user.
 Another browser, also the only one left, is used only when `use_browser` says so. This holds with one browser too.
 
@@ -640,7 +647,7 @@ reports the connection, the directory of the local sockets, the native messaging
 | `choose` | several are connected and none is in use | `browsers`, as the tool lists them, and a `hint` |
 | `connected` | the session is open | `browser` (`id`, `label`, and `other_computer: true` when it is on another one), `extension_version`, `different_accounts` when the extension on this computer is signed in to another account than Tickloop here, naming both, the session's `tabs`, `pending` and `last_event`, and its `label` and `group_color` when the extension names them |
 | `lost` | the browser in use went away | `browser`, the other `browsers`, and a `hint`; after 15 seconds `long_wait: true`; `other_computers` as above when it was on another computer |
-| `refused` | a host or the Tick refused the other side | `error` |
+| `refused` | a host or the Tick refused the other side | `error`; `browser`, `browsers` and a `hint` when the user has to choose again |
 
 **An outdated extension.** `tick-browser` holds one constant, the extension version it expects (`EXTENSION_VERSION` in
 `src/lib.rs`). When the connected extension's version is older, its parts compared as numbers, the card says so and the

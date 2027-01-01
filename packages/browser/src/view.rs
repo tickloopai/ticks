@@ -26,7 +26,7 @@ use crate::{
     EXTENSION_STORE_URL, registration,
     relay::Tab,
     remote::Absence,
-    tick::{Browser, Connection, Notice, Setup},
+    tick::{Browser, Comeback, Connection, Notice, Setup},
     work::Mark,
 };
 
@@ -335,16 +335,28 @@ fn choose_text(browser: &Browser, zh: bool) -> String {
 /// What the card says once the browser in use went away.
 fn lost_text(browser: &Browser, zh: bool) -> String {
     let label = browser.label().unwrap_or_default();
-    let others = browser.other_browsers().len();
-    let mut lines = vec![match (browser.must_choose_again(), zh) {
-        (true, true) => {
+    let comeback = browser.comeback();
+    let mut others = browser.other_browsers().len();
+    if comeback == Comeback::OtherWay {
+        others -= 1;
+    }
+    let mut lines = vec![match (comeback, zh) {
+        (Comeback::Uncertain, true) => {
             format!("{label} 已断开。再连上时认不准是不是它，请告诉 Agent 重新选择浏览器。")
         }
-        (true, false) => format!(
+        (Comeback::Uncertain, false) => format!(
             "{label} went away. It cannot be told for certain when it is back. Choose a browser again with the Agent."
         ),
-        (false, true) => format!("{label} 已断开。重新打开它，本会话会自动接上。"),
-        (false, false) => {
+        (Comeback::OtherWay, true) => {
+            format!("{label} 已断开，但它还有另一种连接方式。要接着用它，告诉 Agent。")
+        }
+        (Comeback::OtherWay, false) => {
+            format!(
+                "{label} went away and is connected another way. Tell the Agent to go on there."
+            )
+        }
+        (Comeback::ByItself, true) => format!("{label} 已断开。重新打开它，本会话会自动接上。"),
+        (Comeback::ByItself, false) => {
             format!("{label} went away. Open it again and this session goes on in it.")
         }
     }];
@@ -1370,6 +1382,26 @@ mod tests {
         const LIST: u64 = 100;
         browser.link_list(LIST, mpsc::unbounded_channel().0);
         browser.receive(LIST, &serde_json::to_vec(list).unwrap(), Instant::now());
+    }
+
+    #[test]
+    fn a_browser_that_went_and_is_there_another_way_is_said_to_be_chosen_again() {
+        let now = Instant::now();
+        let mut browser = with(json!([]), json!([]));
+        let work = json!({"id": "id-Work", "name": "Work", "product": "Chrome", "computer": "mini", "extension_version": "0.2.0"});
+        hear_list(
+            &mut browser,
+            &json!({"type": "browsers", "browsers": [work]}),
+        );
+        browser.unlink(1, now);
+        let (zh, en) = (lost_text(&browser, true), lost_text(&browser, false));
+        assert!(
+            zh.contains("另一种连接方式") && !zh.contains("自动接上"),
+            "{zh}"
+        );
+        assert!(en.contains("connected another way"), "{en}");
+        // It is not one of the others.
+        assert!(!en.contains("Others connected"), "{en}");
     }
 
     #[test]
