@@ -55,7 +55,7 @@ When `connection` is `lost`, the browser in use (`browser`) was closed, or the c
 
 ## Choosing a browser
 
-The user decides which browser you work in. With one connected there is nothing to choose, and the Tick takes the one the user chose last by itself.
+The user decides which browser you work in. The Tick takes the last choice if available, then the only browser on this computer. With none here it can take a single browser on a named computer.
 
 - When `connection` is `choose`, ask the user which of the `browsers` to use, by their `label`, then call `use_browser` with its `id` and `label`, copied as they are: the user may be asked to allow it, and reads the label there. When they cannot tell them apart, `show_browser` has one show its label in its own window. Two can have the same `id` on two computers: give `show_browser` the `label` too then.
 - One whose `label` begins with `another computer` is not taken again by itself after it went away: when it is back among the `browsers`, ask the user whether to go on in it.

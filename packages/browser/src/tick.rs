@@ -907,7 +907,7 @@ impl Browser {
     }
 
     /// Takes a browser to use, while none is in use: the one the user chose last, as soon as it is
-    /// connected, or else the only one, once every host said who its browser is and the others had
+    /// connected, or else the only local browser or the sole named remote, once every host said who its browser is and the others had
     /// time to be found. One on a computer without a name can be a copy of another browser, and is
     /// left to the user.
     fn settle(&mut self, now: Instant) {
@@ -932,10 +932,10 @@ impl Browser {
         if !self.has_every_local_said() || now < found_at + self.settle_time() {
             return;
         }
-        match browsers.as_slice() {
-            [only] if !only.other_computer || only.identity.computer.is_some() => {
-                self.open(only, false, now);
-            }
+        let mut local = browsers.iter().filter(|browser| !browser.other_computer);
+        match (local.next(), local.next(), browsers.as_slice()) {
+            (Some(only), None, _) => self.open(only, false, now),
+            (None, _, [only]) if only.identity.computer.is_some() => self.open(only, false, now),
             _ => self.must_choose = true,
         }
     }
@@ -4301,6 +4301,28 @@ mod tests {
         let mut queued = reach(&mut later, 2, "s1", now);
         assert_eq!(sent(&mut queued), [open_afar()]);
         assert!(sent(&mut work).is_empty());
+    }
+
+    #[test]
+    fn the_only_local_browser_wins_in_either_order_when_the_last_choice_is_absent() {
+        let now = Instant::now();
+        for is_local_first in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let (mut browser, _) = browser();
+            browser.last = LastBrowser::load(Some(root.path()));
+            browser.last.choose(&at("laptop", "home")).unwrap();
+            let others = list(&[desk()]);
+            if !is_local_first {
+                hear_list(&mut browser, &others, now);
+            }
+            let mut work = connect(&mut browser, 1, 1, "work", now);
+            if is_local_first {
+                hear_list(&mut browser, &others, now);
+            }
+            browser.expire(now + SETTLE_TIME);
+            assert_eq!(sent(&mut work), [open()]);
+            assert!(browser.look_afar(now + SETTLE_TIME).is_empty());
+        }
     }
 
     #[test]

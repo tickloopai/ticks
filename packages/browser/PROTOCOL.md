@@ -579,8 +579,9 @@ A browser on this computer gets the paths in `args` and opens the files itself.
 A Tick uses one browser at a time. When it starts, and while it uses none:
 
 1. the one the user chose last, when it is connected;
-2. or else the only one connected, unless it is on another computer whose name is not known;
-3. or else none: the state's `connection` is `choose` and lists them in `browsers`, for the Agent to ask the user.
+2. or else the only browser connected on this computer;
+3. or else, with none here, the only browser listed by the Daemon, provided its computer has a name;
+4. or else none: the state's `connection` is `choose` and lists them in `browsers`, for the Agent to ask the user.
 
 **The same browser** is one with the same `id` that is certainly on the same computer: both are reached through a host on
 this one, or the names of both computers are known and equal. A browser profile copied to another computer, as when the
@@ -590,7 +591,7 @@ used only when the user chooses it, again each time it went away. This one rule 
 chosen last and for the one that is waited for. The extension learns its computer's name from `tick-browser` a moment
 after it starts, so a browser of this computer can be there twice until then.
 
-Browsers on other computers count as those on this one do. A browser the Daemon lists that also serves a socket here is
+A browser the Daemon lists that also serves a socket here is
 there once, and is used through its own socket. Only while the Tick uses it through the Daemon already
 does it stay there, until that ends; and when its own host went away for more than 15 seconds while the Daemon has it, the
 session goes on through the Daemon.
