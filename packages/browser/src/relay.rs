@@ -1302,6 +1302,7 @@ mod tests {
                     session,
                     title: "ticks",
                     chat_title: None,
+                    transfers: false,
                 }
                 .to_vec()
             ),
