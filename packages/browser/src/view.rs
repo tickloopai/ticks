@@ -334,7 +334,7 @@ fn choose_text(browser: &Browser, zh: bool) -> String {
 /// What the card says once the browser in use went away.
 fn lost_text(browser: &Browser, zh: bool) -> String {
     let label = browser.label().unwrap_or_default();
-    let others = browser.browsers().len();
+    let others = browser.other_browsers().len();
     let mut lines = vec![if zh {
         format!("{label} 已断开。重新打开它，本会话会自动接上。")
     } else {
@@ -1425,12 +1425,11 @@ mod tests {
             60,
             &["┌ ● Connected ", " studio · Chrome · Work "],
         );
+        // The list still has it for a moment, and it is not one of the others.
         browser.unlink(DESK, now);
-        check(
-            &screen(&browser, 40, 8, true),
-            40,
-            &["studio · Chrome · Work went away."],
-        );
+        let lost = screen(&browser, 40, 8, true);
+        check(&lost, 40, &["studio · Chrome · Work went away."]);
+        assert!(!lost.contains("Others connected"), "{lost}");
     }
 
     #[test]

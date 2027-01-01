@@ -534,6 +534,14 @@ impl Browser {
             .collect()
     }
 
+    /// The browsers connected now besides the one in use. That one can still be listed for a moment
+    /// after it went away.
+    pub fn other_browsers(&self) -> Vec<Listed> {
+        let mut browsers = self.browsers();
+        browsers.retain(|browser| !browser.in_use);
+        browsers
+    }
+
     /// How the card marks the row of `tab` at `now`, while the Agent works in it.
     pub fn mark(&self, tab: i64, now: Instant) -> Option<Mark> {
         self.work.mark(tab, now)
@@ -1538,7 +1546,7 @@ impl Browser {
             }
             Connection::Lost => {
                 data["browser"] = self.used();
-                data["browsers"] = json!(self.browsers());
+                data["browsers"] = json!(self.other_browsers());
                 let is_long = matches!(self.stage(), Some(Stage::Gone { is_long: true, .. }));
                 data["hint"] = if is_long {
                     data["long_wait"] = json!(true);
@@ -3338,6 +3346,7 @@ mod tests {
         let mut setup = Setup {
             session: Session::new(Some(SESSION), None, 1),
             socket_directory: PathBuf::from("/tmp/s"),
+            remote_socket_directory: None,
             registration: Ok(Vec::new()),
         };
         assert!(hint(&setup).starts_with("No Chrome"));
@@ -3675,6 +3684,9 @@ mod tests {
             data["browser"],
             json!({"id": "desk", "label": "studio · Chrome · desk", "other_computer": true})
         );
+        let others = data["browsers"].as_array().unwrap();
+        assert_eq!(others.len(), 1);
+        assert_eq!(others[0]["id"], "work");
         // The list still had it at that moment: it is not asked for again at once.
         assert!(browser.look_afar(now).is_empty());
         browser.receive(LIST, &list(&[]), now);
