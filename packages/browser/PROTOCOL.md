@@ -453,7 +453,9 @@ characters. The Tick sends `waiting` when Tickloop tells it so with the optional
    goes away (the browser closed, or the host stopped serving), every Tick's connection ends: the calls in flight of the
    Ticks that used it fail as below, and each of them waits for that browser.
 
-A Tick that was refused shows the refusal and tries again every 10 seconds; a connection that works later replaces it.
+A Tick that was refused shows the refusal and tries again every 10 seconds; a connection that works later replaces it. A
+host the Tick itself does not know is looked at every second with the other sockets, so the Tick goes on soon after that
+browser restarted.
 
 ## Which browser a Tick uses
 
