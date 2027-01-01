@@ -23,6 +23,8 @@ Subscribe only when ending a turn to wait for the browser or the user. A connect
 2. After your last call, including `leave_to_user`, start a fresh wait with `TickManage` (`action: "subscribe"`, its `tick_instance_id`, `frequency: "high"`). Keep the returned `subscription`. If already waiting without making calls, keep that subscription. For `ready: false`, check the returned link before relying on updates.
 3. Once subscribed, use `TickRead` once to catch anything that happened before the watch started. If still waiting, end the turn. On a `TickUpdate`, check the current state with `TickRead` before acting. An empty `pending` alone does not prove the user finished a step.
 
+A tab the user closed is their decision. When a `TickUpdate` comes because of that, do not open its page again or leave the step again: say in a sentence what was not finished, and end the turn.
+
 ## What the state says
 
 | `connection` | What to do |
