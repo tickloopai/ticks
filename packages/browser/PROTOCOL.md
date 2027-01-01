@@ -658,5 +658,10 @@ manifest names the next time the extension connects the port.
   arguments, so a tool that both reads and acts is judged for its reads too: `computer` is one tool declared
   `mutates: true`, so its `wait` needs approval like a click. Splitting such a tool into a reading and an acting tool
   removes the extra approvals; the protocol has no per-action `mutates`.
+- **A browser is known by the `id` its extension names, and nothing proves it.** A browser profile copied to another
+  computer has the same `id` there, and both count as one browser. A session whose browser went away here can then go on
+  in the copy, when that is signed in to the same Tickloop account, and a call allowed for the one is not stale in the
+  other. The label in the state and on the card names the computer in use. Only browsers of the user's own account can be
+  taken for each other this way; a `name` or `computer` would prove no more, as the extension names them too.
 - **Any browser of the user can be listed.** A Tick learns the name of every connected browser, and the Agent can have one
   show its name, before the user chose it, also of those on the user's other computers. It learns nothing else of it: no tab, page or call reaches the other ones.
