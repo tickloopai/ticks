@@ -700,5 +700,7 @@ manifest names the next time the extension connects the port.
 - **A browser is known by the `id` and the computer its extension names, and nothing proves them.** Copies of a profile on
   one computer, or on two of the same name, count as one browser. Between two computers without a name, the Tick does not
   notice when a copy takes the place of the browser in use.
+- **A call whose files are too slow is not stopped beside another one.** `stop` ends every call of a session, so the Tick
+  then only answers that the outcome is unknown, and the page can still get the files after the Agent was told.
 - **Any browser of the user can be listed.** A Tick learns the name of every connected browser, and the Agent can have one
   show its name, before the user chose it, also of those on the user's other computers. It learns nothing else of it: no tab, page or call reaches the other ones.
