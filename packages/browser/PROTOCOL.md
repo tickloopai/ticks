@@ -606,6 +606,13 @@ browser is and half a second has passed since the first one, so that it does not
 answered first. When the one chosen last was on another computer, it waits up to 5 seconds for the list to say whether it
 is there.
 
+**After a first registration** a browser of this computer comes first. When this start of the Tick wrote or replaced a
+native messaging manifest (see "Native messaging registration"), the extension finds the host only at its next try, up to
+30 seconds later. Until then its browser may be known through the account alone, as one on "another computer". So for 32
+seconds the Tick neither takes nor offers a browser on another computer, not even the one chosen last: `connection` stays
+`waiting`, with `just_registered: true`. The first browser of this computer that says who it is ends that at once, and so
+does a call of `browsers` with `other_computers: true`. A Tick that wrote no manifest does not wait.
+
 `use_browser` chooses or changes the browser. Only that writes the choice down, in the file `browser/last-browser.json` in
 Tickloop's config root, from which a Tick opened later takes it. Changing it in one Chat leaves the other Chats where they
 are, so two Chats can use two browsers.
@@ -634,7 +641,7 @@ reading is not reviewed, so a page must not be able to talk the Agent into it. W
 
 | Tool | Arguments | Does |
 | --- | --- | --- |
-| `browsers` | `other_computers`, optional: `true` when the user wants a browser on another computer | lists the connected browsers, each with its `id`, its `label`, whether it is `in_use`, whether it was `last_chosen`, and `other_computer: true` when it is on another one; answers within 5 seconds. When none of this computer is connected, or `other_computers` is `true`, the answer's `other_computers` says why there is none on another computer |
+| `browsers` | `other_computers`, optional: `true` when the user wants a browser on another computer | lists the connected browsers, each with its `id`, its `label`, whether it is `in_use`, whether it was `last_chosen`, and `other_computer: true` when it is on another one; answers within 5 seconds. When none of this computer is connected, or `other_computers` is `true`, the answer's `other_computers` says why there is none on another computer. While `just_registered` holds, a call without `other_computers: true` leaves those elsewhere out, and the answer's `other_computers` says that there are some |
 | `use_browser` | `browser`, an `id`, and `label`, what it is called | uses that browser from now on, and answers once the session is open there. Refused while a call is running, and, with the right label in the error, when `label` is not one that `browsers` gives for that `id` (`data.code` is `label_mismatch`), and when two copies on this computer have both the `id` and the `label` (`label_ambiguous`): the user gives one another name first |
 | `show_browser` | `browser`, an `id`, and `label`, both optional | has that browser, or the one in use, show its label in its own window for a few seconds. Refused when two browsers have that `id` and no `label` says which, with both labels in the error (`data.code` is `label_needed`). It answers `shown` once the request went out to that very browser, over a connection of its own when it is on another computer, and otherwise fails with `not_shown` |
 
@@ -644,7 +651,7 @@ reports the connection, the directory of the local sockets, the native messaging
 
 | `connection` | When | The state also has |
 | --- | --- | --- |
-| `waiting` | no browser is connected | a `hint`, which also says how to install the extension; `install_url` once it has a store page; after a minute `long_wait: true`, and the `hint` names the likely reasons; `other_computers`, why none on another computer can be used, when that is known |
+| `waiting` | no browser is connected | a `hint`, which also says how to install the extension; `install_url` once it has a store page; `just_registered: true` while a browser of this computer is expected after a first registration, and the `hint` says to wait for it; after a minute `long_wait: true`, and the `hint` names the likely reasons; `other_computers`, why none on another computer can be used, when that is known |
 | `connecting` | a browser connected and has not said who it is, or the session is being opened | |
 | `choose` | several are connected and none is in use | `browsers`, as the tool lists them, and a `hint` |
 | `connected` | the session is open | `browser` (`id`, `label`, and `other_computer: true` when it is on another one), `extension_version`, `different_accounts` when the extension on this computer is signed in to another account than Tickloop here, naming both, the session's `tabs`, `pending` and `last_event`, and its `label` and `group_color` when the extension names them |

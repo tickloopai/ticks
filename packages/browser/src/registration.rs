@@ -92,6 +92,13 @@ pub enum Status {
     },
 }
 
+impl Status {
+    /// Whether [`register`] wrote the manifest just now, so the extension has yet to find it.
+    pub fn is_just_written(&self) -> bool {
+        matches!(self, Self::Written | Self::Replaced { .. })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Entry {
     pub browser: &'static str,
