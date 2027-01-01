@@ -169,6 +169,10 @@ catalog in the same browser keeps the same revision across reconnections, and a 
 calls again. A call prepared, or allowed by the user, for one browser is therefore refused as stale once the Tick uses
 another one, also when both have the same tools.
 
+The Tick declares the argument `paths` of a tool named `upload_file` as the files it reads (`files` in the Tick
+protocol), so Tickloop decides on each of them as on its own reading of a file and hands on the resolved paths. A
+Tickloop from before that field checks none. A catalog whose `upload_file` has no `paths` is refused by the Tick.
+
 `browser`, optional: who this browser is, as no interface of Chrome tells a program which profile it talks to.
 
 - `id`: made once by the extension at random and kept in `chrome.storage.local`, so it is one per profile and stays the

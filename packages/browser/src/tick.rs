@@ -2205,6 +2205,7 @@ mod tests {
                 description: "A tool in the Agent's tab group.".to_owned(),
                 input_schema: json!({"type": "object"}),
                 mutates: *mutates,
+                files: None,
             })
             .collect();
         serde_json::to_vec(&json!({
