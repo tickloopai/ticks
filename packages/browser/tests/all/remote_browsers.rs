@@ -220,7 +220,8 @@ fn answer(frames: &std_mpsc::Receiver<Value>, id: u64) -> Value {
 }
 
 #[test]
-fn pty_a_browser_on_another_computer_serves_the_session_and_nothing_is_sent_twice_when_it_is_lost() {
+fn pty_a_browser_on_another_computer_serves_the_session_and_nothing_is_sent_twice_when_it_is_lost()
+{
     let home = Home::new();
     let daemon = Daemon::start(home.path());
     let session = "hosted:afar";
@@ -268,6 +269,44 @@ fn pty_a_browser_on_another_computer_serves_the_session_and_nothing_is_sent_twic
     );
     stop(&mut child);
     browser.assert_closed();
+    browsers.assert_closed();
+}
+
+#[test]
+fn pty_a_call_refused_after_a_change_of_computer_stays_with_the_old_session() {
+    let home = Home::new();
+    let daemon = Daemon::start(home.path());
+    let session = "hosted:copy";
+    let (mut child, _tty, frames, _) =
+        hosted_browser(home.path(), &home.sockets(), session, "ticks");
+    let desk = listed("desk", "studio", "Work");
+    let browsers = daemon.list();
+    browsers.send(list(std::slice::from_ref(&desk)));
+    let browser = daemon.browser(&desk);
+    browser.open_session(session);
+    update_where(&frames, "connected");
+
+    call(&mut child, &frames, 1, "computer", json!({"tab_id": 4}));
+    let relayed = browser.receive();
+    assert_eq!(relayed["tool"], "computer");
+    let mut copy = listed("desk", "laptop", "Work");
+    browsers.send(list(std::slice::from_ref(&copy)));
+    browser.send(json!({"type":"result","id":relayed["id"],"ok":false,
+        "error":{"code":"not_linked","message":"The browser changed computers.","not_run":true}}));
+    assert_eq!(
+        answer(&frames, 1)["error"]["data"],
+        json!({"code":"not_linked","not_run":true})
+    );
+    copy["type"] = json!("browser");
+    browser.send(copy);
+    let lost = update_where(&frames, "lost");
+    assert_eq!(
+        lost["params"]["data"]["browser"]["label"],
+        "studio · Chrome · Work"
+    );
+    browser.assert_closed();
+    daemon.assert_no_connection();
+    stop(&mut child);
     browsers.assert_closed();
 }
 
