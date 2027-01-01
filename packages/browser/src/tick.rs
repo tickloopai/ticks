@@ -47,9 +47,10 @@ use crate::{
     last_browser::LastBrowser,
     registration,
     relay::{
-        self, Account, BrowserInfo, BrowserState, CallResult, FromHost, HostHello, ToHost, code,
+        self, Account, BrowserInfo, BrowserState, CallResult, FromHost, HostHello, Identity,
+        ToHost, code,
     },
-    remote::{Absence, LIST_TIME, RemoteBrowsers},
+    remote::{self, Absence, LIST_TIME, RemoteBrowsers},
     socket::{self, Unreachable},
     view::{self, View},
     work::{Mark, TabWork},
@@ -224,13 +225,21 @@ struct InFlight {
 pub enum Way {
     /// The local socket with this number, which the browser's own host serves.
     Local(usize),
-    /// Tickloop's Daemon, for the browser with this id on another computer.
-    Remote(String),
+    /// Tickloop's Daemon, for this browser on another computer, as the list names it.
+    Remote(Identity),
 }
 
 impl Way {
     fn is_remote(&self) -> bool {
         matches!(self, Self::Remote(_))
+    }
+
+    /// What `browser`, reached this way, is called.
+    fn label(&self, browser: &BrowserInfo) -> String {
+        match self {
+            Self::Local(_) => browser.label(),
+            Self::Remote(_) => remote::label(browser),
+        }
     }
 }
 
@@ -239,8 +248,7 @@ impl Way {
 pub enum Target {
     /// The list of the browsers on other computers.
     List,
-    /// The browser with this id.
-    Browser(String),
+    Browser(Identity),
 }
 
 /// A connection to the host of one browser.
@@ -255,7 +263,7 @@ struct Link {
 
 /// The browser the Tick uses.
 struct InUse {
-    id: String,
+    identity: Identity,
     /// What it is called, as it was when it was last connected.
     label: String,
     /// The user chose it, or the session was open in it: from then on the Tick uses no other one
@@ -298,6 +306,13 @@ struct Listing {
     deadline: Instant,
 }
 
+/// A browser that is connected now.
+struct Reachable<'a> {
+    way: Way,
+    identity: Identity,
+    browser: &'a BrowserInfo,
+}
+
 /// A browser as the Agent and the card tell it from the others.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Listed {
@@ -307,6 +322,8 @@ pub struct Listed {
     pub last_chosen: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub other_computer: bool,
+    #[serde(skip)]
+    identity: Identity,
     #[serde(skip)]
     way: Way,
     #[serde(skip)]
@@ -323,8 +340,8 @@ pub struct Browser {
     /// computers that are in use or to show their name.
     links: BTreeMap<Way, Link>,
     remote: RemoteBrowsers,
-    /// The browsers on other computers that are to show a name, by their ids.
-    to_name: BTreeMap<String, String>,
+    /// The browsers on other computers that are to show a name, each with that.
+    to_name: BTreeMap<Identity, String>,
     /// The `browsers` calls not answered yet.
     listings: Vec<Listing>,
     /// The id of the extension's account that was compared with this computer's.
@@ -481,25 +498,53 @@ impl Browser {
 
     /// The browsers connected now and how each is reached. One that can be reached both ways is
     /// there once: by the way in use, or else as the one on this computer.
-    fn reachable(&self) -> Vec<(Way, &BrowserInfo)> {
-        let used_remotely = self.remote.browsers().iter().find(
-            |browser| matches!(self.used_way(), Some(Way::Remote(used)) if *used == browser.id),
-        );
-        let mut reachable: Vec<(Way, &BrowserInfo)> = self
-            .links
-            .iter()
-            .filter(|(way, _)| !way.is_remote())
-            .filter_map(|(way, link)| Some((way.clone(), link.browser.as_ref()?)))
-            .filter(|(_, browser)| used_remotely.is_none_or(|used| used.id != browser.id))
+    fn reachable(&self) -> Vec<Reachable<'_>> {
+        let used_remotely = self
+            .in_use
+            .as_ref()
+            .filter(|in_use| in_use.way.is_remote() && self.uses(&in_use.way))
+            .and_then(|in_use| {
+                let browser = self
+                    .remote
+                    .browsers()
+                    .iter()
+                    .find(|browser| browser.identity().is_same(&in_use.identity))?;
+                Some(Reachable {
+                    way: in_use.way.clone(),
+                    identity: in_use.identity.clone(),
+                    browser,
+                })
+            });
+        let locals = self.links.iter().filter(|(way, _)| !way.is_remote());
+        let mut reachable: Vec<Reachable<'_>> = locals
+            .filter_map(|(way, link)| {
+                let browser = link.browser.as_ref()?;
+                Some(Reachable {
+                    way: way.clone(),
+                    identity: browser.identity(),
+                    browser,
+                })
+            })
+            .filter(|local| {
+                used_remotely
+                    .as_ref()
+                    .is_none_or(|used| !used.identity.is_same(&local.identity))
+            })
             .collect();
-        let remote: Vec<_> = self
-            .remote
-            .browsers()
-            .iter()
-            .filter(|browser| reachable.iter().all(|(_, local)| local.id != browser.id))
-            .map(|browser| (Way::Remote(browser.id.clone()), browser))
-            .collect();
-        reachable.extend(remote);
+        reachable.extend(used_remotely);
+        for browser in self.remote.browsers() {
+            let identity = browser.identity();
+            if reachable
+                .iter()
+                .all(|known| !known.identity.is_same(&identity))
+            {
+                reachable.push(Reachable {
+                    way: Way::Remote(identity.clone()),
+                    identity,
+                    browser,
+                });
+            }
+        }
         reachable
     }
 
@@ -508,30 +553,51 @@ impl Browser {
         /// How much of their ids tells two browsers of the same name apart.
         const ID_END_CHARS: usize = 4;
         let connected = self.reachable();
+        let labels: Vec<String> = connected
+            .iter()
+            .map(|one| one.way.label(one.browser))
+            .collect();
         connected
             .iter()
-            .map(|(way, browser)| {
-                let mut label = browser.label();
-                let alike = connected.iter().filter(|(_, other)| other.label() == label);
-                if alike.count() > 1 {
-                    let length = browser.id.chars().count();
-                    let end = browser.id.chars().skip(length.saturating_sub(ID_END_CHARS));
+            .zip(&labels)
+            .map(|(one, label)| {
+                let id = &one.identity.id;
+                let mut label = label.clone();
+                if labels.iter().filter(|other| **other == label).count() > 1 {
+                    let end = id
+                        .chars()
+                        .skip(id.chars().count().saturating_sub(ID_END_CHARS));
                     label = format!("{label} · {}", end.collect::<String>());
                 }
                 Listed {
-                    id: browser.id.clone(),
+                    id: id.clone(),
                     label,
-                    in_use: self
-                        .in_use
-                        .as_ref()
-                        .is_some_and(|in_use| in_use.id == browser.id),
-                    last_chosen: self.last.id() == Some(browser.id.as_str()),
-                    other_computer: way.is_remote(),
-                    way: way.clone(),
-                    is_outdated: is_outdated(&browser.extension_version),
+                    in_use: match self.used_way() {
+                        Some(used) => *used == one.way,
+                        None => self
+                            .in_use
+                            .as_ref()
+                            .is_some_and(|in_use| in_use.identity.is_same(&one.identity)),
+                    },
+                    last_chosen: self
+                        .last
+                        .browser()
+                        .is_some_and(|last| last.is_same(&one.identity)),
+                    other_computer: one.way.is_remote(),
+                    identity: one.identity.clone(),
+                    way: one.way.clone(),
+                    is_outdated: is_outdated(&one.browser.extension_version),
                 }
             })
             .collect()
+    }
+
+    /// The browser in use as it is connected now. None also when several could be the one that went
+    /// away, as when its computer was not known and the list has copies of it on two.
+    fn listed_in_use(&self) -> Option<Listed> {
+        let mut candidates = self.browsers().into_iter().filter(|browser| browser.in_use);
+        let only = candidates.next()?;
+        candidates.next().is_none().then_some(only)
     }
 
     /// The browsers connected now besides the one in use. That one can still be listed for a moment
@@ -627,15 +693,15 @@ impl Browser {
             targets.push(Target::List);
         }
         let used = match self.used_way() {
-            Some(Way::Remote(id)) => Some(id),
+            Some(Way::Remote(browser)) => Some(browser),
             _ => None,
         };
-        let browsers: BTreeSet<&String> = used.into_iter().chain(self.to_name.keys()).collect();
+        let browsers: BTreeSet<&Identity> = used.into_iter().chain(self.to_name.keys()).collect();
         targets.extend(
             browsers
                 .into_iter()
-                .filter(|id| !self.links.contains_key(&Way::Remote((*id).clone())))
-                .map(|id| Target::Browser(id.clone())),
+                .filter(|browser| !self.links.contains_key(&Way::Remote((*browser).clone())))
+                .map(|browser| Target::Browser(browser.clone())),
         );
         targets
     }
@@ -740,8 +806,8 @@ impl Browser {
                 is_opened: false,
             },
         );
-        if let Way::Remote(id) = &way {
-            self.send_to(&way, &ToHost::Browser { id });
+        if let Way::Remote(browser) = &way {
+            self.send_to(&way, &ToHost::Browser(browser));
         }
     }
 
@@ -773,8 +839,8 @@ impl Browser {
     fn gone(&mut self, way: &Way, pause: Duration, now: Instant) -> Vec<Answer> {
         let was_used = self.uses(way);
         self.links.remove(way);
-        if let Way::Remote(id) = way {
-            self.to_name.remove(id);
+        if let Way::Remote(browser) = way {
+            self.to_name.remove(browser);
             if was_used {
                 self.held_off.insert(way.clone(), now + pause);
             }
@@ -829,10 +895,8 @@ impl Browser {
             Stage::Opening | Stage::Open { .. } => return,
         };
         let is_kept = in_use.is_kept;
-        let again = self.browsers().into_iter().find(|browser| {
-            browser.in_use
-                && (may_be_remote || !browser.way.is_remote())
-                && !self.held_off.contains_key(&browser.way)
+        let again = self.listed_in_use().filter(|browser| {
+            (may_be_remote || !browser.way.is_remote()) && !self.held_off.contains_key(&browser.way)
         });
         if let Some(again) = again {
             self.open(&again, is_kept, now);
@@ -842,13 +906,10 @@ impl Browser {
     /// Calls the browser in use what it is called now: one browser's name can change what another
     /// one is called.
     fn relabel(&mut self) {
-        let label = self
-            .browsers()
-            .into_iter()
-            .find(|browser| browser.in_use)
-            .map(|browser| browser.label);
-        if let (Some(in_use), Some(label)) = (&mut self.in_use, label) {
-            in_use.label = label;
+        let listed = self.listed_in_use();
+        if let (Some(in_use), Some(listed)) = (&mut self.in_use, listed) {
+            in_use.label = listed.label;
+            in_use.identity.learn(&listed.identity);
         }
     }
 
@@ -864,7 +925,8 @@ impl Browser {
         if self.has_held_off(&browsers) {
             return;
         }
-        if let Some(last) = browsers.iter().find(|browser| browser.last_chosen) {
+        let mut chosen_last = browsers.iter().filter(|browser| browser.last_chosen);
+        if let (Some(last), None) = (chosen_last.next(), chosen_last.next()) {
             self.open(last, false, now);
             return;
         }
@@ -911,8 +973,14 @@ impl Browser {
         self.found_at = None;
         self.must_choose = false;
         self.refusals.remove(&browser.way);
+        let mut identity = browser.identity.clone();
+        if let Some(before) = &self.in_use
+            && before.identity.is_same(&identity)
+        {
+            identity.learn(&before.identity);
+        }
         self.in_use = Some(InUse {
-            id: browser.id.clone(),
+            identity,
             label: browser.label.clone(),
             is_kept,
             way: browser.way.clone(),
@@ -993,10 +1061,7 @@ impl Browser {
             }
         };
         match message {
-            FromHost::Browser(browser) => {
-                self.found(&way, browser, now);
-                Vec::new()
-            }
+            FromHost::Browser(browser) => self.found(&way, browser, now),
             FromHost::Refused { code, .. }
                 if way.is_remote() && code.as_deref() == Some(code::NOT_LINKED) =>
             {
@@ -1014,14 +1079,32 @@ impl Browser {
         }
     }
 
-    /// The host of the browser reached by `way` said who that is.
-    fn found(&mut self, way: &Way, browser: BrowserInfo, now: Instant) {
+    /// The host of the browser reached by `way` said who that is. One that is not the browser wanted
+    /// there, such as a copy of its profile on another computer, gets nothing.
+    fn found(&mut self, way: &Way, browser: BrowserInfo, now: Instant) -> Vec<Answer> {
+        let identity = browser.identity();
+        let wanted = match way {
+            Way::Remote(listed) => Some(listed),
+            Way::Local(_) => None,
+        };
+        let used = self
+            .in_use
+            .as_ref()
+            .filter(|_| self.uses(way))
+            .map(|in_use| &in_use.identity);
+        if wanted
+            .into_iter()
+            .chain(used)
+            .any(|expected| !expected.is_same(&identity))
+        {
+            return self.gone(way, REFUSED_RETRY, now);
+        }
         if let Some(link) = self.links.get_mut(way) {
             link.browser = Some(browser);
         }
         self.refusals.remove(way);
-        if let Way::Remote(id) = way
-            && let Some(label) = self.to_name.remove(id)
+        if let Way::Remote(browser) = way
+            && let Some(label) = self.to_name.remove(browser)
         {
             self.send_to(way, &ToHost::ShowName { label: &label });
             if !self.uses(way) {
@@ -1032,13 +1115,19 @@ impl Browser {
         self.ask_for_session();
         self.resume(now);
         self.settle(now);
+        Vec::new()
     }
 
     /// The session is open in the browser reached by `way`, or its extension replaced its catalog.
     fn opened(&mut self, way: &Way, hello: HostHello, now: Instant) -> Vec<Answer> {
         let version = hello.version();
-        let browser = self.in_use.as_ref().map_or("", |in_use| in_use.id.as_str());
-        if let Err(error) = self.catalog.serve(browser, hello.catalog, hello.guidance) {
+        let Some(in_use) = &self.in_use else {
+            return Vec::new();
+        };
+        let served = self
+            .catalog
+            .serve(&in_use.identity, hello.catalog, hello.guidance);
+        if let Err(error) = served {
             return self.refuse(way, format!("the extension's catalog: {error}"), now);
         }
         let was_open = self.is_connected();
@@ -1073,7 +1162,7 @@ impl Browser {
     fn used(&self) -> Value {
         match &self.in_use {
             Some(in_use) => {
-                let mut used = json!({"id": in_use.id, "label": in_use.label});
+                let mut used = json!({"id": in_use.identity.id, "label": in_use.label});
                 if in_use.way.is_remote() {
                     used["other_computer"] = json!(true);
                 }
@@ -1199,52 +1288,83 @@ impl Browser {
             .collect()
     }
 
-    /// The connected browser the Agent names by `id`.
-    fn connected_browser(&self, id: &str) -> std::result::Result<Listed, RpcError> {
-        self.browsers()
+    /// The connected browser the Agent names by `id`, and by `label` where it gives one. It has to
+    /// where copies of a browser on two computers have one id.
+    fn connected_browser(
+        &self,
+        id: &str,
+        label: Option<&str>,
+    ) -> std::result::Result<Listed, RpcError> {
+        let mut named = self.browsers();
+        named.retain(|browser| browser.id == id);
+        let labels: Vec<String> = named
+            .iter()
+            .map(|browser| format!("{:?}", browser.label))
+            .collect();
+        let labels = labels.join(" and ");
+        let failed = |message: String, code: &str| {
+            Err(RpcError::new(TOOL_FAILED, message).with_data(json!({"code": code})))
+        };
+        if named.is_empty() {
+            let id = relay::shorten(id, relay::MAX_SESSION_CHARS);
+            return failed(
+                format!(
+                    "no browser with the id {id:?} is connected; `{BROWSERS_TOOL}` lists those that are"
+                ),
+                "not_connected",
+            );
+        }
+        let Some(label) = label else {
+            return match <[Listed; 1]>::try_from(named) {
+                Ok([only]) => Ok(only),
+                Err(_) => failed(
+                    format!(
+                        "this id is that of {labels}, so nothing was done; call again with the label of the one the user means"
+                    ),
+                    "label_needed",
+                ),
+            };
+        };
+        // Who allowed the call went by the label, so it must be this browser's.
+        match named
             .into_iter()
-            .find(|browser| browser.id == id)
-            .ok_or_else(|| {
-                let id = relay::shorten(id, relay::MAX_SESSION_CHARS);
-                RpcError::new(
-                    TOOL_FAILED,
-                    format!("no browser with the id {id:?} is connected; `{BROWSERS_TOOL}` lists those that are"),
-                )
-                .with_data(json!({"code": "not_connected"}))
-            })
+            .find(|browser| browser.label == label.trim())
+        {
+            Some(browser) => Ok(browser),
+            None => failed(
+                format!(
+                    "the browser with this id is called {labels}, not as the call names it, so nothing was done; call again with that label if it is the one the user chose"
+                ),
+                "label_mismatch",
+            ),
+        }
     }
 
     /// Has a browser show which one it is, without a session in it.
     fn show_browser(&mut self, args: &Value, now: Instant) -> std::result::Result<Value, RpcError> {
-        let browser = match browser_argument(args)? {
-            Some(id) => self.connected_browser(id)?,
-            None => self
-                .browsers()
-                .into_iter()
-                .find(|browser| browser.in_use)
-                .ok_or_else(|| {
-                    RpcError::new(
-                        TOOL_FAILED,
-                        "no browser is in use; name one of those connected by its id",
-                    )
-                    .with_data(json!({"code": "not_connected"}))
-                })?,
+        let browser = match text_argument(args, "browser")? {
+            Some(id) => self.connected_browser(id, text_argument(args, "label")?)?,
+            None => self.listed_in_use().ok_or_else(|| {
+                RpcError::new(
+                    TOOL_FAILED,
+                    "no browser is in use; name one of those connected by its id",
+                )
+                .with_data(json!({"code": "not_connected"}))
+            })?,
         };
         let is_linked = self
             .links
             .get(&browser.way)
             .is_some_and(|link| link.browser.is_some());
-        if is_linked {
-            self.send_to(
-                &browser.way,
-                &ToHost::ShowName {
-                    label: &browser.label,
-                },
-            );
-        } else {
-            self.to_name
-                .insert(browser.id.clone(), browser.label.clone());
-            self.look_at = now;
+        match &browser.way {
+            Way::Remote(listed) if !is_linked => {
+                self.to_name.insert(listed.clone(), browser.label.clone());
+                self.look_at = now;
+            }
+            way => {
+                let label = &browser.label;
+                self.send_to(way, &ToHost::ShowName { label });
+            }
         }
         if browser.other_computer {
             self.remote.keep_for_choice(now);
@@ -1264,10 +1384,13 @@ impl Browser {
         request: ToolRequest,
         now: Instant,
     ) -> std::result::Result<Option<Value>, RpcError> {
-        let (Some(id), Some(label)) = (
-            browser_argument(&request.args)?,
-            request.args.get("label").and_then(Value::as_str),
-        ) else {
+        let id = text_argument(&request.args, "browser")?;
+        let label = text_argument(&request.args, "label")?;
+        let (Some(id), Some(label)) = (id, label) else {
+            // Says first which browsers the id could mean.
+            if let Some(id) = id {
+                self.connected_browser(id, None)?;
+            }
             return Err(RpcError::new(
                 INVALID_PARAMS,
                 format!(
@@ -1282,21 +1405,10 @@ impl Browser {
             )
             .with_data(json!({"code": "busy"})));
         }
-        let browser = self.connected_browser(id)?;
-        // Who allowed the call went by the label, so it must be this browser's.
-        if label.trim() != browser.label {
-            return Err(RpcError::new(
-                TOOL_FAILED,
-                format!(
-                    "the browser with this id is called {:?}, not as the call names it, so nothing was done; call again with that label if it is the one the user chose",
-                    browser.label
-                ),
-            )
-            .with_data(json!({"code": "label_mismatch"})));
-        }
+        let browser = self.connected_browser(id, Some(label))?;
         let unwritten = self
             .last
-            .choose(&browser.id, browser.other_computer)
+            .choose(&browser.identity, browser.other_computer)
             .err()
             .map(|error| error.to_string());
         if self.uses(&browser.way) {
@@ -1637,14 +1749,17 @@ impl Browser {
     }
 }
 
-/// The `browser` a call names by its id, when it names one.
-fn browser_argument(args: &Value) -> std::result::Result<Option<&str>, RpcError> {
-    match args.get("browser") {
+/// The text a call gives for `argument`, when it gives one.
+fn text_argument<'a>(
+    args: &'a Value,
+    argument: &str,
+) -> std::result::Result<Option<&'a str>, RpcError> {
+    match args.get(argument) {
         None => Ok(None),
-        Some(Value::String(id)) => Ok(Some(id)),
+        Some(Value::String(text)) => Ok(Some(text)),
         Some(_) => Err(RpcError::new(
             INVALID_PARAMS,
-            "browser must be the id of one, a string",
+            format!("{argument} must be a string"),
         )),
     }
 }
@@ -1890,11 +2005,11 @@ async fn run_live<
                         (Target::List, Err(reason)) => {
                             answers.extend(browser.list_unreachable(&reason, now));
                         }
-                        (Target::Browser(id), Ok((generation, outbound))) => {
-                            browser.link(Way::Remote(id), generation, outbound);
+                        (Target::Browser(wanted), Ok((generation, outbound))) => {
+                            browser.link(Way::Remote(wanted), generation, outbound);
                         }
-                        (Target::Browser(id), Err(reason)) => {
-                            answers.extend(browser.unreachable(&Way::Remote(id), reason, now));
+                        (Target::Browser(wanted), Err(reason)) => {
+                            answers.extend(browser.unreachable(&Way::Remote(wanted), reason, now));
                         }
                     }
                 }
@@ -2173,6 +2288,13 @@ mod tests {
     }
 
     /// What the host of the browser `id` says of it; its user named it as its id.
+    fn at(computer: &str, id: &str) -> Identity {
+        Identity {
+            id: id.to_owned(),
+            computer: Some(computer.to_owned()),
+        }
+    }
+
     fn who(id: &str) -> Vec<u8> {
         serde_json::to_vec(&json!({
             "type": "browser", "id": id, "name": id, "product": "Chrome", "computer": "mini",
@@ -2452,7 +2574,10 @@ mod tests {
         assert!(catalog.serves_extension());
         assert!(sent(&mut work).is_empty());
         // A Tick opened later takes it.
-        assert_eq!(LastBrowser::load(Some(root.path())).id(), Some("home"));
+        assert_eq!(
+            LastBrowser::load(Some(root.path())).browser(),
+            Some(&at("mini", "home"))
+        );
         assert!(browser.call(request(4, BROWSERS_TOOL), now).is_none());
         let answers = browser.list_unreachable(&Unreachable::Absent, now);
         assert_eq!(answers[0].0, json!(4));
@@ -2471,7 +2596,7 @@ mod tests {
     fn the_browser_chosen_last_is_taken_at_once_when_it_connects() {
         let root = tempfile::tempdir().unwrap();
         let mut last = LastBrowser::load(Some(root.path()));
-        last.choose("home", false).unwrap();
+        last.choose(&at("mini", "home"), false).unwrap();
         let (mut browser, _) = browser();
         browser.last = last;
         let now = Instant::now();
@@ -3427,14 +3552,21 @@ mod tests {
         now: Instant,
     ) -> mpsc::UnboundedReceiver<Vec<u8>> {
         let targets = browser.look_afar(now);
-        assert!(
-            targets.contains(&Target::Browser(id.to_owned())),
-            "{targets:?}"
-        );
+        let wanted = targets
+            .iter()
+            .find_map(|target| match target {
+                Target::Browser(wanted) if wanted.id == id => Some(wanted.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{targets:?}"));
         let (outbound, mut queued) = mpsc::unbounded_channel();
-        browser.link(Way::Remote(id.to_owned()), generation, outbound);
-        assert_eq!(sent(&mut queued), [json!({"type": "browser", "id": id})]);
-        browser.receive(generation, &who(id), now);
+        browser.link(Way::Remote(wanted.clone()), generation, outbound);
+        let mut who = serde_json::to_value(&wanted).unwrap();
+        who["type"] = json!("browser");
+        assert_eq!(sent(&mut queued), [who.clone()]);
+        who["product"] = json!("Chrome");
+        who["extension_version"] = json!("0.2.0");
+        browser.receive(generation, &encoded(&who), now);
         queued
     }
 
@@ -3563,6 +3695,181 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_of_the_browser_on_another_computer_neither_hides_nor_takes_over_the_session() {
+        let now = Instant::now();
+        let (mut browser, _, _queued) = connected();
+        let copies = [
+            listed("work", "mini", "work"),
+            listed("work", "studio", "work"),
+        ];
+        hear_list(&mut browser, &list(&copies), now);
+        let data = json!(browser.browsers());
+        assert_eq!(
+            data,
+            json!([
+                {"id": "work", "label": "mini · Chrome · work", "in_use": true, "last_chosen": false},
+                {"id": "work", "label": "studio · Chrome · work", "in_use": false, "last_chosen": false, "other_computer": true},
+            ])
+        );
+
+        // The one here goes for long: the copy is another browser, and the Tick waits.
+        browser.unlink(1, now);
+        browser.receive(LIST, &list(&copies[1..]), now);
+        browser.expire(now + LOST_WAIT);
+        assert!(browser.look_afar(now + LOST_WAIT).is_empty());
+        let data = browser.data();
+        assert_eq!(data["connection"], "lost");
+        assert_eq!(data["browser"]["label"], "mini · Chrome · work");
+        assert_eq!(data["browsers"][0]["label"], "studio · Chrome · work");
+        // It is here again.
+        let mut again = connect(&mut browser, 1, 2, "work", now + LOST_WAIT);
+        assert_eq!(sent(&mut again), [open()]);
+    }
+
+    #[test]
+    fn of_two_copies_with_one_id_the_label_says_which_is_meant() {
+        let now = Instant::now();
+        let (mut browser, catalog, mut queued) = connected();
+        let here = catalog.descriptor();
+        hear_list(
+            &mut browser,
+            &list(&[listed("work", "studio", "work")]),
+            now,
+        );
+        // The Agent asked, so the list is kept.
+        assert!(browser.call(request(9, BROWSERS_TOOL), now).is_some());
+        for tool in [USE_BROWSER_TOOL, SHOW_BROWSER_TOOL] {
+            let unclear = ToolRequest {
+                args: json!({"browser": "work"}),
+                ..request(1, tool)
+            };
+            let (_, refused) = browser.call(unclear, now).unwrap();
+            let error = refused.unwrap_err();
+            assert_eq!(error.data, Some(json!({"code": "label_needed"})), "{tool}");
+            for label in ["mini · Chrome · work", "studio · Chrome · work"] {
+                assert!(error.message.contains(label), "{tool}: {}", error.message);
+            }
+        }
+        assert!(sent(&mut queued).is_empty() && browser.look_afar(now).is_empty());
+
+        let chosen = use_remote(2, "work", "studio · Chrome · work");
+        assert!(browser.call(chosen, now).is_none());
+        let mut copy = reach(&mut browser, 2, "work", now);
+        assert_eq!(sent(&mut copy), [open()]);
+        browser.receive(2, &hello(&[("read_page", false), ("computer", true)]), now);
+        assert!(browser.is_connected() && browser.is_remote());
+        // A call allowed for the one here is stale in the copy.
+        assert_eq!(catalog.descriptor().tools, here.tools);
+        assert_ne!(catalog.descriptor().revision, here.revision);
+        // The one here serves on, and is not taken when the copy goes.
+        let mut work = connect(&mut browser, 1, 3, "work", now);
+        browser.unlink(2, now);
+        browser.receive(LIST, &list(&[]), now);
+        browser.expire(now + LOST_WAIT);
+        assert_eq!(browser.connection(), Connection::Lost);
+        assert!(sent(&mut work).is_empty());
+    }
+
+    #[test]
+    fn a_listed_browser_whose_computer_is_not_named_counts_as_the_one_here() {
+        let now = Instant::now();
+        let mut unnamed = listed("work", "mini", "work");
+        unnamed.as_object_mut().unwrap().remove("computer");
+        let (mut browser, _, _queued) = connected();
+        hear_list(&mut browser, &list(&[unnamed.clone()]), now);
+        assert_eq!(ids(&browser), [("work".to_owned(), false)]);
+        browser.unlink(1, now);
+        browser.expire(now + LOST_WAIT);
+        let mut afar = reach(&mut browser, 2, "work", now + LOST_WAIT);
+        assert_eq!(sent(&mut afar), [open()]);
+        browser.receive(2, &hello(&[("read_page", false)]), now);
+
+        // Its computer stays known, so a copy does not take over from there either.
+        browser.unlink(2, now);
+        let copy = listed("work", "studio", "work");
+        browser.receive(LIST, &list(&[copy.clone()]), now);
+        browser.look(now + REFUSED_RETRY);
+        assert!(browser.look_afar(now + REFUSED_RETRY).is_empty());
+        assert_eq!(browser.connection(), Connection::Lost);
+
+        // An entry without the name is no browser beside the one that has it.
+        browser.receive(LIST, &list(&[unnamed, copy]), now);
+        assert_eq!(browser.browsers().len(), 1);
+        assert_eq!(browser.browsers()[0].label, "studio · Chrome · work");
+    }
+
+    #[test]
+    fn a_daemon_that_answers_for_a_copy_on_another_computer_gets_no_session() {
+        let now = Instant::now();
+        let (mut browser, _) = browser();
+        let copies = [
+            listed("work", "laptop", "work"),
+            listed("work", "studio", "work"),
+        ];
+        hear_list(&mut browser, &list(&copies), now);
+        let chosen = use_remote(1, "work", "studio · Chrome · work");
+        assert!(browser.call(chosen, now).is_none());
+        let (outbound, mut queued) = mpsc::unbounded_channel();
+        browser.link(Way::Remote(at("studio", "work")), 1, outbound);
+        assert_eq!(
+            sent(&mut queued),
+            [json!({"type": "browser", "id": "work", "computer": "studio"})]
+        );
+        let mut answer = copies[0].clone();
+        answer["type"] = json!("browser");
+        let answers = browser.receive(1, &encoded(&answer), now);
+        assert_eq!(code(&answers[0]), "disconnected");
+        assert!(sent(&mut queued).is_empty() && !browser.holds(1));
+
+        // So also when the one in use is said to be on another computer later.
+        let (mut browser, mut queued) = connected_afar();
+        let mut moved = listed("desk", "laptop", "desk");
+        moved["type"] = json!("browser");
+        browser.receive(1, &encoded(&moved), now);
+        assert_eq!(browser.connection(), Connection::Lost);
+        assert!(sent(&mut queued).is_empty() && !browser.holds(1));
+    }
+
+    #[test]
+    fn a_copy_of_the_browser_chosen_last_is_not_taken_for_it() {
+        let now = Instant::now();
+        let root = tempfile::tempdir().unwrap();
+        let choices = [
+            (at("mini", "work"), false),
+            // As an earlier version wrote it, which both copies match.
+            (
+                Identity {
+                    id: "work".to_owned(),
+                    computer: None,
+                },
+                true,
+            ),
+        ];
+        for (chosen, is_last) in choices {
+            let (mut browser, _) = browser();
+            browser.last = LastBrowser::load(Some(root.path()));
+            browser.last.choose(&chosen, true).unwrap();
+            hear_list(
+                &mut browser,
+                &list(&[
+                    listed("work", "laptop", "work"),
+                    listed("work", "studio", "work"),
+                ]),
+                now,
+            );
+            browser.expire(now + SETTLE_TIME);
+            assert!(browser.look_afar(now).is_empty());
+            assert_eq!(browser.data()["connection"], "choose");
+            assert!(
+                browser
+                    .browsers()
+                    .iter()
+                    .all(|one| one.last_chosen == is_last)
+            );
+        }
+    }
+
+    #[test]
     fn of_two_computers_with_two_profiles_each_only_the_chosen_browser_hears_anything() {
         let now = Instant::now();
         let root = tempfile::tempdir().unwrap();
@@ -3644,7 +3951,7 @@ mod tests {
         for hears_absence in [true, false] {
             let (mut browser, _) = browser();
             browser.last = LastBrowser::load(Some(root.path()));
-            browser.last.choose("desk", true).unwrap();
+            browser.last.choose(&at("studio", "desk"), true).unwrap();
             let mut work = connect(&mut browser, 1, 1, "work", now);
             assert_eq!(browser.next_deadline(), Some(now + LIST_TIME));
             if hears_absence {
@@ -3741,7 +4048,7 @@ mod tests {
         let chosen = use_remote(1, "desk", "studio · Chrome · desk");
         assert!(browser.call(chosen, now).is_none());
         let (outbound, _queued) = mpsc::unbounded_channel();
-        browser.link(Way::Remote("desk".into()), 1, outbound);
+        browser.link(Way::Remote(at("studio", "desk")), 1, outbound);
         let refused = encoded(
             &json!({"type": "refused", "protocol": 2, "code": "not_linked", "message": "not connected"}),
         );

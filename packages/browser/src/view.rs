@@ -836,6 +836,7 @@ mod tests {
     use crate::{
         catalog::Catalog,
         last_browser::LastBrowser,
+        relay::Identity,
         socket::Unreachable,
         tick::{Session, Setup, Way},
     };
@@ -1413,7 +1414,11 @@ mod tests {
         );
         settle(&mut browser);
         let (outbound, _queued) = mpsc::unbounded_channel();
-        browser.link(Way::Remote("desk".into()), DESK, outbound);
+        let way = Way::Remote(Identity {
+            id: "desk".to_owned(),
+            computer: Some("studio".to_owned()),
+        });
+        browser.link(way, DESK, outbound);
         for message in [
             json!({"type": "browser", "id": "desk", "name": "Work", "product": "Chrome", "computer": "studio", "extension_version": "0.2.0"}),
             json!({"type": "hello", "extension_version": "0.2.0", "catalog": []}),

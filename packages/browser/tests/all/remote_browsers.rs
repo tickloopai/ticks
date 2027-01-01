@@ -107,7 +107,7 @@ impl Daemon {
         let connection = self.connection();
         assert_eq!(
             connection.purpose,
-            json!({"type": "browser", "id": browser["id"]})
+            json!({"type": "browser", "id": browser["id"], "computer": browser["computer"]})
         );
         let mut who = browser.clone();
         who["type"] = json!("browser");
@@ -322,10 +322,13 @@ fn a_browser_here_and_those_elsewhere_are_listed_together_and_only_the_chosen_on
     call(&mut child, &frames, 1, "browsers", json!({}));
     let browsers = daemon.list();
     let desk = listed("desk", "studio", "Work");
+    // The one here, whose computer the Daemon does not name.
+    let mut here_too = listed("here", "", "Work");
+    here_too.as_object_mut().unwrap().remove("computer");
     browsers.send(list(&[
         desk.clone(),
         listed("den", "studio", "Home"),
-        listed("here", "this-one", "Work"),
+        here_too,
         listed("lap", "laptop", "Work"),
         listed("bag", "laptop", "Home"),
     ]));
