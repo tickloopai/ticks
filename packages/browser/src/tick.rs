@@ -556,13 +556,14 @@ impl Browser {
                 Listed {
                     id: one.identity.id.clone(),
                     label,
-                    in_use: match self.used_way() {
-                        Some(used) => *used == one.way,
-                        None => self
-                            .in_use
-                            .as_ref()
-                            .is_some_and(|in_use| in_use.identity.is_same(&one.identity)),
-                    },
+                    in_use: self.in_use.as_ref().is_some_and(|in_use| {
+                        if self.uses(&in_use.way) {
+                            // The list can already have a copy under the id of the one in use.
+                            in_use.way == one.way && in_use.identity.is_still(&one.identity)
+                        } else {
+                            in_use.identity.is_same(&one.identity)
+                        }
+                    }),
                     last_chosen: self
                         .last
                         .browser()
@@ -888,9 +889,7 @@ impl Browser {
     /// one is called.
     fn relabel(&mut self) {
         let listed = self.listed_in_use();
-        if let (Some(in_use), Some(listed)) = (&mut self.in_use, listed)
-            && in_use.identity.is_still(&listed.identity)
-        {
+        if let (Some(in_use), Some(listed)) = (&mut self.in_use, listed) {
             in_use.label = listed.label;
         }
     }
@@ -1351,7 +1350,12 @@ impl Browser {
         let is_linked = self
             .links
             .get(&browser.way)
-            .is_some_and(|link| link.browser.is_some());
+            .and_then(|link| link.browser.as_ref())
+            .is_some_and(|linked| {
+                linked
+                    .identity(browser.other_computer)
+                    .is_still(&browser.identity)
+            });
         match &browser.way {
             Way::Remote(id) if !is_linked => {
                 self.to_name.insert(id.clone(), browser.clone());
@@ -1407,7 +1411,7 @@ impl Browser {
             .choose(&browser.identity)
             .err()
             .map(|error| error.to_string());
-        if self.uses(&browser.way) {
+        if browser.in_use && self.uses(&browser.way) {
             if let Some(in_use) = &mut self.in_use {
                 in_use.is_kept = true;
             }
@@ -3981,6 +3985,37 @@ mod tests {
         browser.receive(1, &encoded(&laptop), now);
         assert_eq!(sent(&mut queued).len(), 1);
         assert!(!browser.holds(1));
+    }
+
+    #[test]
+    fn a_copy_listed_before_the_connection_tells_is_not_taken_for_the_browser_in_use() {
+        let now = Instant::now();
+        let laptop = list(&[listed("desk", "laptop", "desk")]);
+        let label = "laptop · Chrome · desk";
+
+        // Its label is not shown in the browser that is still connected.
+        let (mut browser, mut queued) = connected_afar();
+        browser.receive(LIST, &laptop, now);
+        assert!(browser.is_connected());
+        assert!(browser.browsers().iter().all(|one| !one.in_use));
+        let show = ToolRequest {
+            args: json!({"browser": "desk", "label": label}),
+            ..request(1, SHOW_BROWSER_TOOL)
+        };
+        assert!(browser.call(show, now).unwrap().1.is_ok());
+        assert!(sent(&mut queued).is_empty());
+
+        // Chosen, it gets a session of its own on a connection that says who it is.
+        let (mut browser, mut queued) = connected_afar();
+        browser.receive(LIST, &laptop, now);
+        assert!(browser.call(use_remote(1, "desk", label), now).is_none());
+        assert!(sent(&mut queued).is_empty() && !browser.holds(1));
+        assert!(!browser.is_connected());
+        let mut copy = reach(&mut browser, 2, "desk", now);
+        assert_eq!(sent(&mut copy), [open_afar()]);
+        browser.receive(2, &hello(&[("read_page", false)]), now);
+        assert!(browser.is_connected());
+        assert_eq!(browser.label(), Some(label));
     }
 
     #[test]
