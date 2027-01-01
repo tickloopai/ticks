@@ -2648,7 +2648,7 @@ mod tests {
     fn who(id: &str) -> Vec<u8> {
         serde_json::to_vec(&json!({
             "type": "browser", "id": id, "name": id, "product": "Chrome", "computer": "mini",
-            "extension_version": "0.2.0",
+            "extension_version": EXTENSION_VERSION,
         }))
         .unwrap()
     }
@@ -2690,7 +2690,7 @@ mod tests {
             .collect();
         serde_json::to_vec(&json!({
             "type": "hello",
-            "extension_version": "0.2.0",
+            "extension_version": EXTENSION_VERSION,
             "catalog": catalog,
         }))
         .unwrap()
@@ -2818,7 +2818,7 @@ mod tests {
         assert_ne!(served.revision, waiting.revision);
         let data = browser.data();
         assert_eq!(data["connection"], "connected");
-        assert_eq!(data["extension_version"], "0.2.0");
+        assert_eq!(data["extension_version"], EXTENSION_VERSION);
         assert_eq!(
             data["browser"],
             json!({"id": "work", "label": "mini · Chrome · work"})
@@ -3327,7 +3327,7 @@ mod tests {
         let now = Instant::now();
         let alike = |id: &str| {
             serde_json::to_vec(
-                &json!({"type": "browser", "id": id, "product": "Chrome", "extension_version": "0.2.0"}),
+                &json!({"type": "browser", "id": id, "product": "Chrome", "extension_version": EXTENSION_VERSION}),
             )
             .unwrap()
         };
@@ -4108,7 +4108,7 @@ mod tests {
 
     /// The browser `id` of a profile called `name` on `computer`, as the Daemon lists it.
     fn listed(id: &str, computer: &str, name: &str) -> Value {
-        json!({"id": id, "name": name, "product": "Chrome", "computer": computer, "extension_version": "0.2.0"})
+        json!({"id": id, "name": name, "product": "Chrome", "computer": computer, "extension_version": EXTENSION_VERSION})
     }
 
     /// A browser on the computer `studio`, called `studio · Chrome · desk`.
@@ -4895,7 +4895,7 @@ mod tests {
             })
         };
         encoded(&json!({
-            "type": "hello", "extension_version": "0.4.0",
+            "type": "hello", "extension_version": EXTENSION_VERSION,
             "catalog": [
                 tool("upload_file", json!({"ref": {"type": "string"}, "paths": {"type": "array"}})),
                 tool("fetch_download", json!({"download_id": {"type": "integer"}, "name": {"type": "string"}})),
@@ -5226,7 +5226,7 @@ mod tests {
             let (mut browser, _) = browser();
             let (outbound, queued) = mpsc::unbounded_channel();
             browser.link(Way::Local(1), 1, outbound);
-            let who = json!({"type": "browser", "id": "work", "product": "Chrome", "extension_version": "0.2.0", "account": account});
+            let who = json!({"type": "browser", "id": "work", "product": "Chrome", "extension_version": EXTENSION_VERSION, "account": account});
             browser.receive(1, &encoded(&who), now);
             browser.expire(now + SETTLE_TIME);
             browser.receive(1, &hello(&[("read_page", false)]), now);

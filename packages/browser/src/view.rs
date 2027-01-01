@@ -851,6 +851,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        EXTENSION_VERSION,
         catalog::Catalog,
         last_browser::LastBrowser,
         socket::Unreachable,
@@ -938,7 +939,7 @@ mod tests {
         browser.link(Way::Local(slot), generation, outbound);
         let who = json!({
             "type": "browser", "id": format!("id-{name}"), "name": name, "product": "Chrome",
-            "computer": "mini", "extension_version": "0.2.0",
+            "computer": "mini", "extension_version": EXTENSION_VERSION,
         });
         browser.receive(generation, &serde_json::to_vec(&who).unwrap(), now);
     }
@@ -955,7 +956,7 @@ mod tests {
         connect(&mut browser, 1, "Work", Instant::now());
         settle(&mut browser);
         let hello = json!({
-            "type": "hello", "extension_version": "0.2.0",
+            "type": "hello", "extension_version": EXTENSION_VERSION,
             "catalog": [{"name": "read_page", "description": "Read.", "input_schema": {"type": "object"}, "mutates": false}],
         });
         let update = json!({
@@ -1173,7 +1174,7 @@ mod tests {
         settle(&mut browser);
         let now = Instant::now();
         let hello = json!({
-            "type": "hello", "extension_version": "0.2.0",
+            "type": "hello", "extension_version": EXTENSION_VERSION,
             "catalog": [{"name": "read_page", "description": "Read.", "input_schema": {"type": "object"}, "mutates": false}],
         });
         browser.receive(1, &serde_json::to_vec(&hello).unwrap(), now);
@@ -1384,7 +1385,7 @@ mod tests {
     fn a_browser_that_went_and_is_there_another_way_is_said_to_be_chosen_again() {
         let now = Instant::now();
         let mut browser = with(json!([]), json!([]));
-        let work = json!({"id": "id-Work", "name": "Work", "product": "Chrome", "computer": "mini", "extension_version": "0.2.0"});
+        let work = json!({"id": "id-Work", "name": "Work", "product": "Chrome", "computer": "mini", "extension_version": EXTENSION_VERSION});
         hear_list(
             &mut browser,
             &json!({"type": "browsers", "browsers": [work]}),
@@ -1453,7 +1454,7 @@ mod tests {
         const DESK: u64 = 7;
         let now = Instant::now();
         let mut browser = browser();
-        let desk = json!({"id": "desk", "name": "Work", "product": "Chrome", "computer": "studio", "extension_version": "0.2.0"});
+        let desk = json!({"id": "desk", "name": "Work", "product": "Chrome", "computer": "studio", "extension_version": EXTENSION_VERSION});
         hear_list(
             &mut browser,
             &json!({"type": "browsers", "account": {"id": "u_1", "name": "Ada"}, "browsers": [desk]}),
@@ -1462,8 +1463,8 @@ mod tests {
         let (outbound, _queued) = mpsc::unbounded_channel();
         browser.link(Way::Remote("desk".into()), DESK, outbound);
         for message in [
-            json!({"type": "browser", "id": "desk", "name": "Work", "product": "Chrome", "computer": "studio", "extension_version": "0.2.0"}),
-            json!({"type": "hello", "extension_version": "0.2.0", "catalog": []}),
+            json!({"type": "browser", "id": "desk", "name": "Work", "product": "Chrome", "computer": "studio", "extension_version": EXTENSION_VERSION}),
+            json!({"type": "hello", "extension_version": EXTENSION_VERSION, "catalog": []}),
         ] {
             browser.receive(DESK, &serde_json::to_vec(&message).unwrap(), now);
         }

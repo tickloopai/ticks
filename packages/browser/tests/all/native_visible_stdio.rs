@@ -14,6 +14,7 @@ use std::{
 };
 
 use serde_json::{Value, json};
+use tick_browser::EXTENSION_VERSION;
 
 use crate::support::{Extension, UTF8_LOCALE};
 
@@ -210,7 +211,7 @@ pub fn hello() -> Value {
     json!({
         "type": "hello",
         "protocol": 2,
-        "extension_version": "0.2.0",
+        "extension_version": EXTENSION_VERSION,
         "catalog": [
             {"name": "read_page", "description": "Read a tab of the session's group.",
              "input_schema": {"type": "object", "properties": {"tab_id": {"type": "integer"}}, "required": ["tab_id"]},
@@ -331,7 +332,10 @@ fn a_hosted_browser_waits_for_the_browser_then_relays_through_the_native_host_an
     });
     assert_eq!(current["tabs"][0]["id"], 4);
     assert_eq!(connected["params"]["data"]["connection"], "connected");
-    assert_eq!(connected["params"]["data"]["extension_version"], "0.2.0");
+    assert_eq!(
+        connected["params"]["data"]["extension_version"],
+        EXTENSION_VERSION
+    );
     let served = describe(&mut child, &frames, 3);
     let names: Vec<_> = served["tools"]
         .as_array()
