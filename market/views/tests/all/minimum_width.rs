@@ -299,7 +299,7 @@ fn every_tick() -> Vec<Scenario> {
             TickKind::Options,
             &[],
             &[
-                "AAPL.US · 2026-",
+                nearest_mock_expiry_title(),
                 "Spot 100.00",
                 "through",
                 "Observed",

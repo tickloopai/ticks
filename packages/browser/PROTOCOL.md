@@ -164,10 +164,10 @@ object, and `mutates`. A tool whose call can change anything outside its own res
 run JavaScript) **must** declare `mutates: true`: Tickloop decides by the Chat's permission mode whether such a call
 runs, and never repeats it on its own. Closing tabs the Agent itself opened and marking a step for the user are the
 exceptions. The extension asks the user nothing itself. Its encoded Tick descriptor, `guidance` included, must stay
-within 512 KiB. The `revision` is a digest of `catalog`, the Tick's own tools and the `id` of the browser, so the same
-catalog in the same browser keeps the same revision across reconnections, and a changed one makes Tickloop prepare its
-calls again. A call prepared, or allowed by the user, for one browser is therefore refused as stale once the Tick uses
-another one, also when both have the same tools.
+within 512 KiB. The `revision` is a digest of `catalog`, the Tick's own tools, and the `id` and the computer of the
+browser, so the same catalog in the same browser keeps the same revision across reconnections, and a changed one makes
+Tickloop prepare its calls again. A call prepared, or allowed by the user, for one browser is therefore refused as stale
+once the Tick uses another one, also when both have the same tools.
 
 The Tick declares the argument `paths` of a tool named `upload_file` as the files it reads (`files` in the Tick
 protocol), so Tickloop decides on each of them as on its own reading of a file and hands on the resolved paths. A
@@ -520,8 +520,8 @@ a use for these browsers:
 - the browser it uses is on another computer, or went away; or
 - the browser chosen last was on another computer, and none is in use; or
 - the Agent called `browsers` in the last 10 minutes, or the user is choosing among them; or
-- the extension in use on this computer is signed in to an account the Tick has not compared with this computer's yet. It asks once: when the
-  list gives a reason instead of an account, the Tick lets it be.
+- the extension in use on this computer is signed in to an account the Tick has not compared with this computer's yet.
+  It asks once: when the list gives a reason instead of an account, the Tick lets it be.
 
 When the connection ends by itself the Tick makes another after 1 second, then after twice as long each time, up to a
 minute; a call of `browsers` tries at once. After `taken_over` it makes none until the Agent calls `browsers` with
@@ -530,8 +530,12 @@ minute; a call of `browsers` tries at once. After `taken_over` it makes none unt
 **A browser.** To use one that is listed, or to have it show its name, the Tick makes a connection for it alone:
 
 ```json
-{"type": "browser", "id": "3f2b8c1e-5d0a-4f7e-9a61-c2d4e6f80b13"}
+{"type": "browser", "id": "3f2b8c1e-5d0a-4f7e-9a61-c2d4e6f80b13", "computer": "studio"}
 ```
+
+`computer` is the one the list names, and left out when it names none. The list can have two browsers with one `id`, see
+"Which browser a Tick uses". When the answer is another one than asked for, the Tick closes the connection and opens no
+session on it.
 
 The Daemon answers `browser`, or `refused` (code `not_linked`) when that browser is not connected now. From then on it is
 the browser's host: what "Tick ↔ native host" says of the messages and their order holds. The exceptions are:
@@ -552,8 +556,15 @@ A Tick uses one browser at a time. When it starts, and while it uses none:
 2. or else the only one connected;
 3. or else none: the state's `connection` is `choose` and lists them in `browsers`, for the Agent to ask the user.
 
+**The same browser** is one with the same `id`, unless the names of both computers are known and differ. A browser profile
+copied to another computer, as when the user moves to a new one, keeps the `id`, and the work of a session must not go on
+there by itself. So the copies are two browsers, each listed under its computer's name. This one rule holds for the list,
+for the browser chosen last, for the one that is waited for, and for the `revision`. Where a name is missing the `id`
+decides alone; a name once known of the browser in use stays known. When several could be the one chosen last or the one
+waited for, the Tick takes none of them by itself.
+
 Browsers on other computers count as those on this one do. A browser the Daemon lists that also serves a socket here is
-one browser, told by its `id`, and is used through its own socket. Only while the Tick uses it through the Daemon already
+there once, and is used through its own socket. Only while the Tick uses it through the Daemon already
 does it stay there, until that ends; and when its own host went away for more than 15 seconds while the Daemon has it, the
 session goes on through the Daemon.
 
@@ -567,7 +578,7 @@ Tickloop's config root, from which a Tick opened later takes it. Changing it in 
 are, so two Chats can use two browsers.
 
 **Once a Tick uses a browser it never goes on in another by itself.** When that browser goes away, `connection` is `lost`
-and names it, and the Tick waits for the same `id`, however long that takes; it opens its session there again by itself.
+and names it, and the Tick waits for the same browser, however long that takes; it opens its session there again by itself.
 For the first 15 seconds the `hint` says to wait a moment, as after a lost connection, and then to tell the user.
 Another browser, also the only one left, is used only when `use_browser` says so. This holds with one browser too.
 
@@ -584,8 +595,8 @@ reading is not reviewed, so a page must not be able to talk the Agent into it. W
 | Tool | Arguments | Does |
 | --- | --- | --- |
 | `browsers` | `other_computers`, optional: `true` when the user wants a browser on another computer | lists the connected browsers, each with its `id`, its `label`, whether it is `in_use`, whether it was `last_chosen`, and `other_computer: true` when it is on another one; answers within 5 seconds. When none of this computer is connected, or `other_computers` is `true`, the answer's `other_computers` says why there is none on another computer |
-| `use_browser` | `browser`, an `id`, and `label`, what it is called | uses that browser from now on, and answers once the session is open there. Refused while a call is running, and, with the right label in the error, when `label` is not the one `browsers` gives for that `id` (`data.code` is `label_mismatch`) |
-| `show_browser` | `browser`, an `id`, optional | has that browser, or the one in use, show its label in its own window for a few seconds |
+| `use_browser` | `browser`, an `id`, and `label`, what it is called | uses that browser from now on, and answers once the session is open there. Refused while a call is running, and, with the right label in the error, when `label` is not one that `browsers` gives for that `id` (`data.code` is `label_mismatch`) |
+| `show_browser` | `browser`, an `id`, and `label`, both optional | has that browser, or the one in use, show its label in its own window for a few seconds. Refused when two browsers have that `id` and no `label` says which, with both labels in the error (`data.code` is `label_needed`) |
 
 Until the extension of the browser in use is connected, `tick/describe` offers `status` beside them, a query tool that
 reports the connection, the directory of the local sockets, the native messaging registration and
@@ -663,10 +674,10 @@ manifest names the next time the extension connects the port.
   arguments, so a tool that both reads and acts is judged for its reads too: `computer` is one tool declared
   `mutates: true`, so its `wait` needs approval like a click. Splitting such a tool into a reading and an acting tool
   removes the extra approvals; the protocol has no per-action `mutates`.
-- **A browser is known by the `id` its extension names, and nothing proves it.** A browser profile copied to another
-  computer has the same `id` there, and both count as one browser. A session whose browser went away here can then go on
-  in the copy, when that is signed in to the same Tickloop account, and a call allowed for the one is not stale in the
-  other. The label in the state and on the card names the computer in use. Only browsers of the user's own account can be
-  taken for each other this way; a `name` or `computer` would prove no more, as the extension names them too.
+- **A browser is known by the `id` and the computer its extension names, and nothing proves them.** Copies of one browser
+  profile on the same computer, or on two computers of the same name, count as one browser, and so does a copy on a
+  computer whose name is not known, as where `tick-browser` was never started. A session whose browser went away can then
+  go on in the copy, when that is signed in to the same Tickloop account, and a call allowed for the one is not stale in
+  the other. Only browsers of the user's own account can be taken for each other this way.
 - **Any browser of the user can be listed.** A Tick learns the name of every connected browser, and the Agent can have one
   show its name, before the user chose it, also of those on the user's other computers. It learns nothing else of it: no tab, page or call reaches the other ones.

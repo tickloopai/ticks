@@ -344,6 +344,33 @@ pub enum ToTick<'a> {
     },
 }
 
+/// Which browser one is: what its extension calls itself, and the name of its computer when that is
+/// known. The id alone does not tell, as a browser profile copied to another computer keeps it.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Identity {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<String>,
+}
+
+impl Identity {
+    /// Whether both are one browser: the same id, and not known to be on two computers.
+    pub fn is_same(&self, other: &Self) -> bool {
+        let is_elsewhere = matches!(
+            (&self.computer, &other.computer),
+            (Some(here), Some(there)) if here != there
+        );
+        self.id == other.id && !is_elsewhere
+    }
+
+    /// Takes the name of the computer from `other`, the same browser, when this lacks it.
+    pub fn learn(&mut self, other: &Self) {
+        if self.computer.is_none() {
+            self.computer.clone_from(&other.computer);
+        }
+    }
+}
+
 /// Who a browser is, as the host tells each Tick that connects.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct BrowserInfo {
@@ -362,6 +389,13 @@ pub struct BrowserInfo {
 }
 
 impl BrowserInfo {
+    pub fn identity(&self) -> Identity {
+        Identity {
+            id: self.id.clone(),
+            computer: self.computer.clone(),
+        }
+    }
+
     /// The browser with its texts within the limits that a host keeps to; `None` without an id to
     /// know it by.
     pub fn checked(mut self) -> Option<Self> {
@@ -545,9 +579,7 @@ pub enum ToHost<'a> {
     /// To the Daemon, first: list the browsers on other computers on this connection.
     Browsers,
     /// To the Daemon, first: be the host of this browser on another computer.
-    Browser {
-        id: &'a str,
-    },
+    Browser(&'a Identity),
     Open {
         protocol: u32,
         session: &'a str,

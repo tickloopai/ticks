@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use tokio::{sync::mpsc, time::Instant};
 
-use crate::relay::{self, Account, BrowserInfo};
+use crate::relay::{self, Account, BrowserInfo, Identity};
 
 /// How long a question waits for the list: the service is asked over the network first.
 pub const LIST_TIME: Duration = Duration::from_secs(5);
@@ -23,6 +23,14 @@ const LONGEST_PAUSE: Duration = Duration::from_secs(60);
 const MAX_BROWSERS: usize = 32;
 /// What a browser's computer is called when the list does not name it.
 const UNNAMED_COMPUTER: &str = "another computer";
+
+/// What people call `browser`, one on another computer.
+pub fn label(browser: &BrowserInfo) -> String {
+    match browser.computer {
+        Some(_) => browser.label(),
+        None => format!("{UNNAMED_COMPUTER} · {}", browser.label()),
+    }
+}
 
 /// Why no browser on another computer can be used now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -197,9 +205,9 @@ impl RemoteBrowsers {
         self.pause = (self.pause * 2).min(LONGEST_PAUSE);
     }
 
-    /// Takes a message of the list connection, and returns the ids of the browsers that were not
-    /// listed before. What cannot be read is ignored.
-    pub fn hear(&mut self, message: &[u8]) -> Vec<String> {
+    /// Takes a message of the list connection, and returns the browsers that were not listed
+    /// before. What cannot be read is ignored.
+    pub fn hear(&mut self, message: &[u8]) -> Vec<Identity> {
         let Some((kind, object)) = relay::typed(message) else {
             return Vec::new();
         };
@@ -213,7 +221,7 @@ impl RemoteBrowsers {
         }
     }
 
-    fn take(&mut self, list: Map<String, Value>) -> Vec<String> {
+    fn take(&mut self, list: Map<String, Value>) -> Vec<Identity> {
         #[derive(Deserialize)]
         struct List {
             #[serde(default)]
@@ -238,25 +246,32 @@ impl RemoteBrowsers {
         }
         self.pause = FIRST_PAUSE;
         self.account = list.account.and_then(Account::checked);
-        let mut browsers: Vec<BrowserInfo> = list
+        let mut listed: Vec<BrowserInfo> = list
             .browsers
             .into_iter()
             .filter_map(|browser| serde_json::from_value::<BrowserInfo>(browser).ok())
             .filter_map(BrowserInfo::checked)
-            .map(|mut browser| {
-                browser
-                    .computer
-                    .get_or_insert_with(|| UNNAMED_COMPUTER.to_owned());
-                browser
-            })
             .collect();
-        // No order is promised, and the user reads the list more than once.
-        browsers.sort_by_cached_key(|browser| (browser.label(), browser.id.clone()));
+        // No order is promised, and the user reads the list more than once. Those that name their
+        // computer come first, so that one is kept rather than an entry of it without the name.
+        listed.sort_by_cached_key(|browser| {
+            (
+                browser.computer.is_none(),
+                label(browser),
+                browser.id.clone(),
+            )
+        });
+        let mut browsers: Vec<BrowserInfo> = Vec::new();
+        for browser in listed {
+            if !has(&browsers, &browser.identity()) {
+                browsers.push(browser);
+            }
+        }
         browsers.truncate(MAX_BROWSERS);
         let appeared = browsers
             .iter()
-            .filter(|browser| self.browsers().iter().all(|known| known.id != browser.id))
-            .map(|browser| browser.id.clone())
+            .map(BrowserInfo::identity)
+            .filter(|browser| !has(self.browsers(), browser))
             .collect();
         self.view = View::Present(browsers);
         appeared
@@ -312,6 +327,12 @@ impl RemoteBrowsers {
     }
 }
 
+fn has(browsers: &[BrowserInfo], wanted: &Identity) -> bool {
+    browsers
+        .iter()
+        .any(|browser| browser.identity().is_same(wanted))
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -325,8 +346,13 @@ mod tests {
         remote
     }
 
+    /// The ids of the browsers that `message` lists anew.
     fn hear(remote: &mut RemoteBrowsers, message: &Value) -> Vec<String> {
-        remote.hear(&serde_json::to_vec(message).unwrap())
+        remote
+            .hear(&serde_json::to_vec(message).unwrap())
+            .into_iter()
+            .map(|browser| browser.id)
+            .collect()
     }
 
     fn absent(reason: &str) -> Value {
@@ -393,11 +419,11 @@ mod tests {
                 {"name": "no id"},
             ])),
         );
-        assert_eq!(appeared, ["b1", "b2"]);
-        let labels: Vec<_> = remote.browsers().iter().map(BrowserInfo::label).collect();
+        assert_eq!(appeared, ["b2", "b1"]);
+        let labels: Vec<_> = remote.browsers().iter().map(label).collect();
         assert_eq!(
             labels,
-            ["another computer · Chrome · Work", "studio · Chrome · Work"]
+            ["studio · Chrome · Work", "another computer · Chrome · Work"]
         );
         assert_eq!(remote.account().unwrap().called(), "Ada");
         assert_eq!(remote.note(), None);
