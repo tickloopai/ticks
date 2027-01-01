@@ -159,7 +159,7 @@ fn the_host_refuses_a_socket_directory_others_can_enter() {
         refused["message"]
             .as_str()
             .unwrap()
-            .contains("others cannot enter"),
+            .contains("grants group or other access"),
         "{refused}"
     );
     assert!(!directory.join("tick.sock").exists());

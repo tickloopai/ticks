@@ -3784,11 +3784,13 @@ dependencies = [
  "serde_json",
  "sha1",
  "tempfile",
+ "tickloop-platform",
  "tickloop-tick-command",
  "tickloop-tick-market",
  "tickloop-tick-packages",
  "tickloop-tick-protocol",
  "tickloop-tick-provider",
+ "tickloop-tick-relay",
  "tickloop-tick-sdk",
  "tickloop-ui",
  "tokio",
@@ -3966,6 +3968,17 @@ dependencies = [
  "serde",
  "serde_json",
  "time",
+ "tokio",
+]
+
+[[package]]
+name = "tickloop-tick-relay"
+version = "0.3.23"
+source = "git+https://github.com/tickloopai/tickloop?rev=9889cdc82d23a49515f1e97ec5c89a03e6b8cc7e#9889cdc82d23a49515f1e97ec5c89a03e6b8cc7e"
+dependencies = [
+ "sha2",
+ "tickloop-platform",
+ "tickloop-tick-packages",
  "tokio",
 ]
 

@@ -14,10 +14,12 @@ repository = "https://github.com/tickloopai/ticks"
 # which also pins the crossterm patch below. To build against a local checkout, see
 # .cargo/config.toml.example.
 [workspace.dependencies]
+tickloop-platform = { git = "https://github.com/tickloopai/tickloop", rev = "9889cdc82d23a49515f1e97ec5c89a03e6b8cc7e" }
 tickloop-tick-oauth = { git = "https://github.com/tickloopai/tickloop", rev = "9889cdc82d23a49515f1e97ec5c89a03e6b8cc7e" }
 tickloop-tick-oauth-test-server = { git = "https://github.com/tickloopai/tickloop", rev = "9889cdc82d23a49515f1e97ec5c89a03e6b8cc7e" }
 tickloop-tick-packages = { git = "https://github.com/tickloopai/tickloop", rev = "9889cdc82d23a49515f1e97ec5c89a03e6b8cc7e" }
 tickloop-tick-protocol = { git = "https://github.com/tickloopai/tickloop", rev = "9889cdc82d23a49515f1e97ec5c89a03e6b8cc7e" }
+tickloop-tick-relay = { git = "https://github.com/tickloopai/tickloop", rev = "9889cdc82d23a49515f1e97ec5c89a03e6b8cc7e" }
 tickloop-tick-sdk = { git = "https://github.com/tickloopai/tickloop", rev = "9889cdc82d23a49515f1e97ec5c89a03e6b8cc7e" }
 tickloop-ui = { git = "https://github.com/tickloopai/tickloop", rev = "9889cdc82d23a49515f1e97ec5c89a03e6b8cc7e" }
 

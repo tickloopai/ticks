@@ -11,10 +11,12 @@
 # before committing Cargo.lock. Release builds run in a fresh checkout and never read it.
 
 [patch."https://github.com/tickloopai/tickloop"]
+tickloop-platform = { path = "../tickloop/platform" }
 tickloop-tick-oauth = { path = "../tickloop/tick/oauth" }
 tickloop-tick-oauth-test-server = { path = "../tickloop/tick/oauth-test-server" }
 tickloop-tick-packages = { path = "../tickloop/tick/packages" }
 tickloop-tick-protocol = { path = "../tickloop/tick/protocol" }
+tickloop-tick-relay = { path = "../tickloop/tick/relay" }
 tickloop-tick-sdk = { path = "../tickloop/tick/sdk" }
 tickloop-ui = { path = "../tickloop/ui" }
 

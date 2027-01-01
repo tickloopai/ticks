@@ -26,6 +26,7 @@ use tick_market::{
 };
 use tick_protocol::{INVALID_PARAMS, TOOL_FAILED};
 use tick_provider::error::{Error, Result};
+use tick_relay::frame;
 use tick_sdk::stream::{InboundFrame, RpcError, TickStream, ToolRequest};
 use tokio::{
     io::AsyncWriteExt,
@@ -37,7 +38,7 @@ use tokio::{
 use crate::{
     DEVELOPMENT_INSTALL, EXTENSION_IDS, EXTENSION_STORE_URL, EXTENSION_VERSION, HOST_NAME,
     catalog::{BROWSERS_TOOL, Catalog, SHOW_BROWSER_TOOL, STATUS_TOOL, USE_BROWSER_TOOL},
-    frame, is_outdated,
+    is_outdated,
     last_browser::LastBrowser,
     registration,
     relay::{self, BrowserInfo, BrowserState, CallResult, FromHost, HostHello, ToHost},
