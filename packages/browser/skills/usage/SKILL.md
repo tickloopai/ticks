@@ -5,7 +5,7 @@ description: Open the Browser Tick to read and operate web pages in the user's o
 
 # Tickloop Browser Tick
 
-`tick-browser` serves the user's browser as a protocol Tick: the tabs in the Agent's own tab group, read and operated through the Tickloop browser extension. Use it when the task needs a page as the user sees it, signed in with the user's accounts, or needs to act on a page. For public pages that only need reading, `WebFetch` is simpler.
+`tick-browser` serves the user's browser as a protocol Tick: the tabs in the Agent's own tab group, read and operated through the Tickloop browser extension. The browser can be on this computer or on another one of the user's Tickloop account. Use it when the task needs a page as the user sees it, signed in with the user's accounts, or needs to act on a page. For public pages that only need reading, `WebFetch` is simpler.
 
 ## Opening it
 
@@ -25,10 +25,12 @@ Then read the state once with `TickRead`, and go by its `connection`.
 | `connecting` | Nothing: a `TickUpdate` shows what follows |
 | `waiting` | No browser is connected: see "Waiting for the browser" |
 | `choose` | Several browsers are connected: see "Choosing a browser" |
-| `lost` | The browser in use went away. Tell the user which one (`browser`), and end the turn: the Tick goes on in it by itself once it is open again |
+| `lost` | The browser in use went away: see "When the browser goes away" |
 | `refused` | Tell the user the `error`, which says what to do |
 
 Once connected, the state has the `browser` in use, the `tabs` in the Agent's group (`active` marks the one it works in), the steps left to the user (`pending`) and the `last_event` the user or the page caused. Its `label` and `group_color` are how the browser shows this session on its tab group: call it by that `label` when you tell the user about its tabs, so they find it.
+
+`different_accounts` says that the extension and Tickloop are signed in to different accounts. Everything works; tell the user once in this Chat, naming both accounts as it does, and go on.
 
 `extension_outdated` says that the extension is older than this Tick expects. Go on with the task; tell the user, with how to update as it says, when something they need is missing because of it.
 
@@ -41,12 +43,24 @@ When `connection` is `waiting`, do not stop and hand the task back:
 3. When a `TickUpdate` shows `connected`, carry on with the user's task where it was, without asking again.
 4. When it shows `long_wait` (no browser for over a minute), ask the user, with the likely reasons the `hint` gives. If you have not offered the install page yet, offer it now.
 
+`other_computers`, when the state has it, says why no browser on another computer can be used, such as that the user is not signed in to Tickloop here (`/login`). Mention it when the user has no browser on this computer or wants one on another.
+
+## When the browser goes away
+
+When `connection` is `lost`, the browser in use (`browser`) was closed, or the connection to its computer was lost, which is often over in seconds. The Tick goes on in it by itself once it is back.
+
+1. Do what needs no browser, or end the turn, subscribed to the Tick. Do not repeat an action, and do not take another browser.
+2. When a `TickUpdate` shows `connected`, read the page before you go on: what you did last may or may not have taken effect.
+3. When it shows `long_wait`, tell the user which browser is gone, and end the turn.
+
 ## Choosing a browser
 
 The user decides which browser you work in. With one connected there is nothing to choose, and the Tick takes the one the user chose last by itself.
 
 - When `connection` is `choose`, ask the user which of the `browsers` to use, by their `label`, then call `use_browser` with its `id` and `label`, copied as they are: the user may be asked to allow it, and reads the label there. When they cannot tell them apart, `show_browser` has one show its label in its own window.
-- When the user wants another browser, or you need to see which there are, `browsers` lists them.
+- When the user wants another browser, or you need to see which there are, `browsers` lists them, those on other computers too (`other_computer`); each `label` begins with the computer's name.
+- When the user wants a browser on another computer, call `browsers` with `other_computers: true`. When it is not listed, the answer's `other_computers` says why: tell the user what to do as it says.
+- The files and the programs of a browser on another computer are on that computer, and so is what the user sees of it: say which computer when you ask the user to do something there.
 - Use another browser in place of one that is `lost` only when the user says so, also when it is the only one left. Its tabs and the sites it is signed in to are others.
 
 ## Calling the tools
@@ -57,7 +71,7 @@ Then use `TickCall`. An action's receipt is its check, and it says what changed:
 
 A step that is the user's own is marked with the extension's `leave_to_user`. It stays in `pending`, and on the page, until your next call in that tab.
 
-An error's `code` says what happened:
+An error with `not_run` did nothing: make the call again if it is still needed. Otherwise the error's `code` says what happened:
 
 - `outcome_unknown`: the browser went away or did not answer after an action was sent. Read the page to see what happened before you decide anything.
 - `disconnected`, `timed_out`: nothing was changed. Call again once the browser is connected.
