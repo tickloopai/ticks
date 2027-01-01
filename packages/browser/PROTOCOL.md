@@ -210,7 +210,7 @@ The host answers `welcome` once it serves the socket for this catalog, or `refus
     "pending": [
       {"id": "step-1", "kind": "user_step", "summary": "Pay ¥299.00", "domain": "shop.example.com", "tab_id": 412}
     ],
-    "last_event": "The user navigated tab 412 to https://shop.example.com/checkout"
+    "last_event": "At 14:03:22 the user navigated tab 412 to https://shop.example.com/checkout"
   }
 }
 ```
@@ -221,7 +221,8 @@ The host answers `welcome` once it serves the socket for this catalog, or `refus
   is in, and `domain` the tab's site when it has one. An item goes when the Agent's next call works in that tab or the
   tab is gone. Tickloop asks for approvals in the Chat. Older extensions may also list their own browser approvals here and return an approval link in a `waiting_for_approval` error.
 - `last_event`, optional: one line on the latest change in this session's group the Agent did not make itself, such as a
-  navigation, a tab opened or closed, or the user acting in the page.
+  navigation, a tab opened or closed, or the user acting in the page. It begins with the user's local time, which tells
+  two alike changes apart.
 - `label`, optional: the session's name as the browser shows it, on its tab group and in the side panel, such as
   `Fix the login page` or `ticks · 9897`. The Tick's card shows it in its title and its state carries it, so the Agent
   calls the session by it.

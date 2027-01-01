@@ -4097,7 +4097,7 @@ mod tests {
 
         // The user acted: the next update follows the first one.
         let acted = json!({"type": "update", "state": {
-            "tabs": [home_tab("Paid")], "pending": [step], "last_event": "The user clicked in tab 4",
+            "tabs": [home_tab("Paid")], "pending": [step], "last_event": "At 14:03:22 the user acted in tab 4",
         }});
         browser.receive(1, &encoded(&acted), now);
         states.push(browser.data());
@@ -4121,7 +4121,7 @@ mod tests {
                 "different_accounts",
                 json!("They are signed in to two accounts."),
             ),
-            ("last_event", json!("The user closed tab 4")),
+            ("last_event", json!("At 14:03:22 the user closed tab 4")),
             ("pending", json!([])),
             (
                 "pending",

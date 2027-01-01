@@ -380,14 +380,14 @@ fn a_hosted_browser_waits_for_the_browser_then_relays_through_the_native_host_an
     // The extension reports the user navigating; the Agent is told.
     extension.send(&json!({"type": "update", "session": session, "state": {
         "tabs": [{"id": 4, "title": "IANA", "url": "https://www.iana.org/", "active": true}],
-        "last_event": "The user navigated tab 4 to https://www.iana.org/"
+        "last_event": "At 14:03:22 the user navigated tab 4 to https://www.iana.org/"
     }}));
     let navigated = frame_where(&frames, |frame| {
         frame["method"] == "tick/update" && frame["params"]["data"]["tabs"][0]["title"] == "IANA"
     });
     assert_eq!(
         navigated["params"]["data"]["last_event"],
-        "The user navigated tab 4 to https://www.iana.org/"
+        "At 14:03:22 the user navigated tab 4 to https://www.iana.org/"
     );
     assert!(
         navigated["params"]["seq"].as_u64().unwrap() > connected["params"]["seq"].as_u64().unwrap()
@@ -526,7 +526,7 @@ fn a_call_opens_a_tab_quietly_but_the_users_step_tab_close_and_disconnect_reach_
     });
     assert_eq!(data["tabs"], state["tabs"]);
 
-    state["last_event"] = json!("The user acted in tab 4");
+    state["last_event"] = json!("At 14:05:10 the user acted in tab 4");
     extension.send(&json!({"type":"update","session":session,"state":state}));
     let acted = update_where(&frames, "connected");
     assert_eq!(
@@ -543,11 +543,11 @@ fn a_call_opens_a_tab_quietly_but_the_users_step_tab_close_and_disconnect_reach_
     assert_eq!(done["params"]["data"]["pending"], json!([]));
     assert_eq!(done["params"]["data"]["tabs"], state["tabs"]);
 
-    extension.send(&json!({"type":"update","session":session,"state":{"tabs":[],"last_event":"The user closed tab 4"}}));
+    extension.send(&json!({"type":"update","session":session,"state":{"tabs":[],"last_event":"At 14:06:41 the user closed tab 4"}}));
     let closed = update_where(&frames, "connected");
     assert_eq!(
         closed["params"]["data"]["last_event"],
-        "The user closed tab 4"
+        "At 14:06:41 the user closed tab 4"
     );
     assert_eq!(closed["params"]["data"]["tabs"], json!([]));
     assert!(extension.disconnect().success());
