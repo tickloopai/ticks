@@ -590,9 +590,7 @@ impl Browser {
                     in_use: self.in_use.as_ref().is_some_and(|in_use| {
                         if self.uses(&in_use.way) {
                             // The list can already have a copy under the id of the one in use.
-                            in_use.way == one.way
-                                && (!one.way.is_remote()
-                                    || in_use.identity.matches_listing(&one.identity))
+                            in_use.way == one.way && in_use.identity.is_still(&one.identity)
                         } else {
                             in_use.identity.is_same(&one.identity)
                         }
@@ -996,14 +994,8 @@ impl Browser {
         self.found_at = None;
         self.must_choose = false;
         self.refusals.remove(&browser.way);
-        let mut identity = browser.identity.clone();
-        if let Some(before) = &self.in_use
-            && before.identity.is_same(&identity)
-        {
-            identity.learn(&before.identity);
-        }
         self.in_use = Some(InUse {
-            identity,
+            identity: browser.identity.clone(),
             label: browser.label.clone(),
             is_kept,
             way: browser.way.clone(),
@@ -1106,27 +1098,17 @@ impl Browser {
             Way::Remote(id) => self.to_name.get(id),
             Way::Local(_) => None,
         };
-        let is_first = self.links[way].browser.is_none();
         let used = self.in_use.as_ref().filter(|_| is_used);
         if used
             .map(|in_use| &in_use.identity)
             .into_iter()
             .chain(to_name.map(|listed| &listed.identity))
-            .any(|wanted| {
-                if is_first {
-                    !wanted.matches_listing(&identity)
-                } else {
-                    !wanted.is_still(&identity)
-                }
-            })
+            .any(|wanted| !wanted.is_still(&identity))
         {
             return self.gone(way, REFUSED_RETRY, now);
         }
-        if let Some(in_use) = self.in_use.as_mut().filter(|_| is_used) {
-            in_use.identity.learn(&identity);
-        }
         if let Some(link) = self.links.get_mut(way) {
-            if is_first {
+            if link.browser.is_none() {
                 link.handshake_deadline = None;
             }
             link.browser = Some(browser);
@@ -1407,9 +1389,9 @@ impl Browser {
             .get(&browser.way)
             .and_then(|link| link.browser.as_ref())
             .is_some_and(|linked| {
-                linked
-                    .identity(browser.other_computer)
-                    .matches_listing(&browser.identity)
+                browser
+                    .identity
+                    .is_still(&linked.identity(browser.other_computer))
             });
         match &browser.way {
             Way::Remote(id) if !is_linked => {
@@ -4136,21 +4118,96 @@ mod tests {
                 .unwrap()
                 .contains("choose again")
         );
+    }
 
-        // Once its name comes while it is in use, it is known by that from then on.
-        assert!(browser.call(use_remote(2, "work", label), now).is_none());
-        let mut afar = reach(&mut browser, 3, "work", now);
-        assert_eq!(sent(&mut afar), [open_afar()]);
-        browser.receive(3, &hello(&[("read_page", false)]), now);
-        let named = listed("work", "mini", "work");
-        let mut who = named.clone();
+    /// A Tick whose user chose `desk` while its computer had no name, with the connection 1 to it
+    /// made and not answered yet.
+    fn chose_unnamed_desk(now: Instant) -> (Browser, mpsc::UnboundedReceiver<Vec<u8>>) {
+        let (mut browser, _) = browser();
+        hear_list(&mut browser, &list(&[unnamed_desk()]), now);
+        let choice = use_remote(1, "desk", UNNAMED_DESK);
+        assert!(browser.call(choice, now).is_none());
+        let queued = reach(&mut browser, 1, "desk", now);
+        (browser, queued)
+    }
+
+    const UNNAMED_DESK: &str = "another computer · Chrome · desk";
+
+    fn unnamed_desk() -> Value {
+        let mut unnamed = desk();
+        unnamed.as_object_mut().unwrap().remove("computer");
+        unnamed
+    }
+
+    /// What the Daemon says on the connection to `listed`.
+    fn said(listed: &Value) -> Vec<u8> {
+        let mut who = listed.clone();
         who["type"] = json!("browser");
-        browser.receive(3, &encoded(&who), now);
-        browser.receive(LIST, &list(&[named]), now);
+        encoded(&who)
+    }
+
+    /// Asserts that the Tick lost the unnamed `desk` and leaves the named one to the user, who can
+    /// choose it.
+    fn assert_named_desk_waits_for_the_user(browser: &mut Browser, now: Instant) {
+        let later = now + REFUSED_RETRY + LOST_WAIT;
+        browser.look(later);
+        browser.expire(later);
+        assert!(browser.look_afar(later).is_empty());
+        let data = browser.data();
+        assert_eq!(data["connection"], "lost");
+        assert_eq!(data["browser"]["label"], UNNAMED_DESK);
+        assert_eq!(data["browsers"][0]["label"], "studio · Chrome · desk");
+        assert!(data["hint"].as_str().unwrap().contains("choose again"));
+        let choice = use_remote(9, "desk", "studio · Chrome · desk");
+        assert!(browser.call(choice, later).is_none());
+        let mut named = reach(browser, 9, "desk", later);
+        assert_eq!(sent(&mut named), [open_afar()]);
+    }
+
+    #[test]
+    fn a_name_that_comes_while_the_session_is_open_is_another_browser() {
+        let now = Instant::now();
+        let (mut browser, mut queued) = chose_unnamed_desk(now);
+        browser.receive(1, &hello(&[("computer", true)]), now);
         assert!(browser.is_connected());
-        browser.unlink(3, now);
-        let mut here = connect(&mut browser, 1, 4, "work", now);
-        assert_eq!(sent(&mut here), [open()]);
+        sent(&mut queued);
+        // As the Daemon tells it: on the connection first, then in the list, then the refusal.
+        browser.receive(1, &said(&desk()), now);
+        assert!(!browser.holds(1));
+        browser.receive(LIST, &list(&[desk()]), now);
+        let refused = json!({"type": "refused", "protocol": 2, "code": "not_linked", "message": "not connected"});
+        assert!(browser.receive(1, &encoded(&refused), now).is_empty());
+        assert!(sent(&mut queued).is_empty());
+        assert_named_desk_waits_for_the_user(&mut browser, now);
+
+        // The same after a loss in which the name came.
+        let (mut browser, _queued) = chose_unnamed_desk(now);
+        browser.receive(1, &hello(&[("computer", true)]), now);
+        browser.unlink(1, now);
+        browser.receive(LIST, &list(&[]), now);
+        browser.receive(LIST, &list(&[desk()]), now);
+        assert_named_desk_waits_for_the_user(&mut browser, now);
+    }
+
+    #[test]
+    fn a_name_that_comes_while_the_session_is_being_opened_is_another_browser() {
+        let now = Instant::now();
+        let (mut browser, mut queued) = chose_unnamed_desk(now);
+        assert_eq!(sent(&mut queued), [open_afar()]);
+        let answers = browser.receive(1, &said(&desk()), now);
+        assert_eq!(code(&answers[0]), "disconnected");
+        assert!(
+            browser
+                .receive(1, &hello(&[("computer", true)]), now)
+                .is_empty()
+        );
+        assert!(!browser.is_connected());
+        // Its tools are not offered, and no call reaches it.
+        let refused = browser.call(request(2, "computer"), now).unwrap().1;
+        assert!(refused.is_err());
+        assert!(sent(&mut queued).is_empty());
+        browser.receive(LIST, &list(&[desk()]), now);
+        assert_named_desk_waits_for_the_user(&mut browser, now);
     }
 
     #[test]

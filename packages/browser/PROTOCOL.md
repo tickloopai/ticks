@@ -540,8 +540,9 @@ minute; a call of `browsers` tries at once. After `taken_over` it makes none unt
 ```
 
 The list has one browser with an `id` at a time. A copy of its profile on another computer can take its place there, also
-while the connection is open. The first answer must match the chosen id and computer, including a missing name. Only a later
-`browser` may supply a missing name. On a mismatch, a change of name or its disappearance, the Tick closes the connection, which ends the session there, and waits. It does not show a label there either.
+while the connection is open. Every `browser` on it must therefore name the chosen `id` and computer, or no computer when the chosen one had none.
+On any other, also one that brings a name where there was none, the Tick closes the connection, which ends the session
+there, and the browser in use went away. It does not show a label there either.
 
 The Daemon answers `browser`, or `refused` (code `not_linked`) when that browser is not connected now. From then on it is
 the browser's host: what "Tick ↔ native host" says of the messages and their order holds. The exceptions are:
@@ -703,7 +704,7 @@ manifest names the next time the extension connects the port.
   `mutates: true`, so its `wait` needs approval like a click. Splitting such a tool into a reading and an acting tool
   removes the extra approvals; the protocol has no per-action `mutates`.
 - **A browser is known by the `id` and the computer its extension names, and nothing proves them.** Copies of a profile on
-  one computer, or on two of the same name, count as one browser. Between two computers without a name, the Tick does not
+  one computer, or on two of the same name, count as one browser. Between two computers that both have no name, the Tick does not
   notice when a copy takes the place of the browser in use.
 - **A call whose files are too slow is not stopped beside another one.** `stop` ends every call of a session, so the Tick
   then only answers that the outcome is unknown, and the page can still get the files after the Agent was told.
