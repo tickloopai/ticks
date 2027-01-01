@@ -25,7 +25,7 @@ const COLUMNS: u16 = 30;
 /// `tick-browser browser` as its host launches it for the instance `instance`, in the directory
 /// `<home>/<title>`: a Tick Instance with the protocol on stdin/stdout and its view on the
 /// controlling terminal of a new session, which `screen` collects.
-fn hosted_browser(
+pub fn hosted_browser(
     home: &Path,
     socket_directory: &Path,
     instance: &str,
@@ -108,7 +108,7 @@ fn hosted_browser(
     (child, tty, receiver, screen)
 }
 
-fn frame_where(frames: &mpsc::Receiver<Value>, matches: impl Fn(&Value) -> bool) -> Value {
+pub fn frame_where(frames: &mpsc::Receiver<Value>, matches: impl Fn(&Value) -> bool) -> Value {
     loop {
         let frame = frames.recv_timeout(FRAME_TIMEOUT).unwrap();
         if matches(&frame) {
@@ -117,7 +117,7 @@ fn frame_where(frames: &mpsc::Receiver<Value>, matches: impl Fn(&Value) -> bool)
     }
 }
 
-fn request(child: &mut Child, id: u64, method: &str, params: Value) {
+pub fn request(child: &mut Child, id: u64, method: &str, params: Value) {
     writeln!(
         child.stdin.as_mut().unwrap(),
         "{}",
@@ -126,7 +126,7 @@ fn request(child: &mut Child, id: u64, method: &str, params: Value) {
     .unwrap();
 }
 
-fn describe(child: &mut Child, frames: &mpsc::Receiver<Value>, id: u64) -> Value {
+pub fn describe(child: &mut Child, frames: &mpsc::Receiver<Value>, id: u64) -> Value {
     request(child, id, "tick/describe", json!({}));
     frame_where(frames, |frame| frame["id"] == id)["result"].clone()
 }
@@ -182,7 +182,7 @@ fn wait_for_exit(child: &mut Child) {
     assert!(child.wait().unwrap().success());
 }
 
-fn hello() -> Value {
+pub fn hello() -> Value {
     json!({
         "type": "hello",
         "protocol": 2,
@@ -207,7 +207,7 @@ fn browser(home: &Path, sockets: &Path) -> Extension {
 }
 
 /// A browser named `name`, whose extension tells it by the id `id`.
-fn named_browser(home: &Path, sockets: &Path, id: &str, name: &str) -> Extension {
+pub fn named_browser(home: &Path, sockets: &Path, id: &str, name: &str) -> Extension {
     let mut extension = Extension::start(home, sockets);
     let mut hello = hello();
     hello["browser"] = json!({"id": id, "name": name, "product": "Chrome"});
@@ -217,18 +217,18 @@ fn named_browser(home: &Path, sockets: &Path, id: &str, name: &str) -> Extension
 }
 
 /// Nothing arrives at `extension` in the time a Tick needs to look for browsers twice.
-fn assert_quiet(extension: &Extension) {
+pub fn assert_quiet(extension: &Extension) {
     std::thread::sleep(Duration::from_millis(2500));
     assert_eq!(extension.try_receive(), None);
 }
 
-fn update_where(frames: &mpsc::Receiver<Value>, connection: &str) -> Value {
+pub fn update_where(frames: &mpsc::Receiver<Value>, connection: &str) -> Value {
     frame_where(frames, |frame| {
         frame["method"] == "tick/update" && frame["params"]["data"]["connection"] == connection
     })
 }
 
-fn stop(child: &mut Child) {
+pub fn stop(child: &mut Child) {
     assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
     wait_for_exit(child);
 }

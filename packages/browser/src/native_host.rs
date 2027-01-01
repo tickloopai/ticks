@@ -478,6 +478,7 @@ impl Host {
             product: browser.map(|browser| browser.product.clone()),
             computer: self.computer.clone(),
             extension_version: hello.extension_version.clone(),
+            account: browser.and_then(|browser| browser.account.clone()),
         }
     }
 

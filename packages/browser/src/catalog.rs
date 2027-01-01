@@ -154,8 +154,10 @@ fn browser_tools() -> [TickTool; 3] {
     [
         TickTool {
             name: BROWSERS_TOOL.to_owned(),
-            description: "List the browsers connected now, each with its id, the label to call it by, and whether it is in use and was the last one chosen.".to_owned(),
-            input_schema: json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            description: "List the browsers connected now, on this computer and on the other computers of the user's Tickloop account, each with its id, the label to call it by, and whether it is in use, was the last one chosen and is on another computer.".to_owned(),
+            input_schema: json!({"type": "object", "properties": {
+                "other_computers": {"type": "boolean", "description": "True when the user wants a browser on another computer: the answer then also says why none is listed."},
+            }, "additionalProperties": false}),
             mutates: false,
         },
         TickTool {

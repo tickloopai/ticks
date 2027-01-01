@@ -8,6 +8,7 @@ mod last_browser;
 pub mod native_host;
 pub mod registration;
 pub mod relay;
+mod remote;
 pub mod socket;
 pub mod tick;
 mod view;

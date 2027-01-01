@@ -25,6 +25,7 @@ use tokio::time::Instant;
 use crate::{
     EXTENSION_STORE_URL, registration,
     relay::Tab,
+    remote::Absence,
     tick::{Browser, Connection, Notice, Setup},
     work::Mark,
 };
@@ -129,7 +130,7 @@ pub fn wanted_rows(browser: &Browser, view: &View, settings: &Settings, columns:
         wrapped_rows(&help_keys(zh).join("\n"), false, width)
     } else {
         match browser.connection() {
-            Connection::Waiting => wrapped_rows(&waiting_text(browser.setup(), zh), true, width),
+            Connection::Waiting => wrapped_rows(&waiting_text(browser, zh), true, width),
             Connection::Connecting => 1,
             Connection::Choose => wrapped_rows(&choose_text(browser, zh), true, width),
             Connection::Lost => wrapped_rows(&lost_text(browser, zh), true, width),
@@ -259,8 +260,8 @@ fn draw(
         (Some(Notice::TabNotShown), _, false) => "The browser did not show it",
         (None, true, true) => "已请求停止",
         (None, true, false) => "Stop sent",
-        // Which one it is matters once there are others.
-        (None, false, _) if connected && browser.browsers().len() > 1 => {
+        // Which one it is matters once there are others, or when it is not in front of the user.
+        (None, false, _) if connected && (browser.is_remote() || browser.browsers().len() > 1) => {
             browser.label().unwrap_or_default()
         }
         (None, false, _) => "",
@@ -293,7 +294,7 @@ fn draw(
     };
     match browser.connection() {
         Connection::Waiting => {
-            lines.paragraph(&waiting_text(browser.setup(), zh), styles.muted_text);
+            lines.paragraph(&waiting_text(browser, zh), styles.muted_text);
         }
         Connection::Connecting => lines.line(
             if zh {
@@ -346,7 +347,40 @@ fn lost_text(browser: &Browser, zh: bool) -> String {
             format!("Others connected: {others}. Tell the Agent to use one instead.")
         });
     }
+    lines.extend(remote_absence_text(browser, zh).map(String::from));
     lines.join("\n")
+}
+
+/// What the card says of the browsers on other computers, while the Tick looks for one and the user
+/// can do something about why there is none or has to know it.
+fn remote_absence_text(browser: &Browser, zh: bool) -> Option<&'static str> {
+    Some(match (browser.remote_absence()?, zh) {
+        (Absence::Connecting | Absence::NotServed, _) => return None,
+        (Absence::SignedOut, true) => "要用另一台电脑的浏览器，先用 /login 登录。",
+        (Absence::SignedOut, false) => "For a browser on another computer, sign in with /login.",
+        (Absence::SignInAgain, true) => "要用另一台电脑的浏览器，先用 /login 重新登录。",
+        (Absence::SignInAgain, false) => {
+            "For a browser on another computer, sign in again with /login."
+        }
+        (Absence::NotOffered, true) => "这个账号的服务不支持用另一台电脑的浏览器。",
+        (Absence::NotOffered, false) => {
+            "This account's service offers no browsers on other computers."
+        }
+        (Absence::TakenOver, true) => {
+            "另一个 Tickloop 正在用其他电脑的浏览器；要在这里用，告诉 Agent。"
+        }
+        (Absence::TakenOver, false) => {
+            "Another Tickloop uses the browsers on other computers. Tell the Agent to use them here."
+        }
+        (Absence::Unavailable, true) => "暂时连不上其他电脑的浏览器，会自动重试。",
+        (Absence::Unavailable, false) => {
+            "Browsers on other computers cannot be reached now; it is tried again by itself."
+        }
+        (Absence::Unchecked, true) => "要用另一台电脑的浏览器，关掉这个 Tick 再打开。",
+        (Absence::Unchecked, false) => {
+            "For a browser on another computer, close this Tick and open it again."
+        }
+    })
 }
 
 /// What the card says of an outdated extension, in [`OUTDATED_ROWS`] rows.
@@ -639,9 +673,10 @@ fn site(host: &str) -> &str {
 }
 
 /// What the card says while no browser is connected: what the user does, by how the registration
-/// went, and where the extension is installed; then what opening the Tick wrote in the browsers'
-/// directories.
-fn waiting_text(setup: &Setup, zh: bool) -> String {
+/// went, and where the extension is installed; then why none on another computer can be used, and
+/// what opening the Tick wrote in the browsers' directories.
+fn waiting_text(browser: &Browser, zh: bool) -> String {
+    let setup = browser.setup();
     let browsers = |wanted: fn(&registration::Status) -> bool| {
         let names: Vec<_> = setup
             .registration
@@ -655,6 +690,7 @@ fn waiting_text(setup: &Setup, zh: bool) -> String {
     let written = browsers(|status| *status == registration::Status::Written);
     let replaced = browsers(|status| matches!(status, registration::Status::Replaced { .. }));
     let mut lines = vec![next_step(setup, zh), install(zh)];
+    lines.extend(remote_absence_text(browser, zh).map(String::from));
     if !written.is_empty() {
         lines.push(if zh {
             format!("已为 {written} 登记原生消息主机。")
@@ -801,7 +837,7 @@ mod tests {
         catalog::Catalog,
         last_browser::LastBrowser,
         socket::Unreachable,
-        tick::{Session, Setup},
+        tick::{Session, Setup, Way},
     };
 
     /// The sizes every card is checked at: 30 by its minimum rows, 40 by its minimum and 40 by its
@@ -867,6 +903,7 @@ mod tests {
             Setup {
                 session: Session::new(Some("hosted:4kqY8bXc2RnT0mWv7sLpQe"), None, 1),
                 socket_directory: PathBuf::from("/tmp/s"),
+                remote_socket_directory: None,
                 registration: Ok(vec![registration::Entry {
                     browser: "Google Chrome",
                     manifest: PathBuf::from("/m.json"),
@@ -883,7 +920,7 @@ mod tests {
         let (outbound, queued) = mpsc::unbounded_channel();
         std::mem::forget(queued);
         let generation = slot as u64;
-        browser.link(slot, generation, outbound);
+        browser.link(Way::Local(slot), generation, outbound);
         let who = json!({
             "type": "browser", "id": format!("id-{name}"), "name": name, "product": "Chrome",
             "computer": "mini", "extension_version": "0.2.0",
@@ -1321,11 +1358,90 @@ mod tests {
         );
     }
 
+    /// The Daemon's list of the browsers on other computers, heard on a connection of its own.
+    fn hear_list(browser: &mut Browser, list: &Value) {
+        const LIST: u64 = 100;
+        browser.link_list(LIST, mpsc::unbounded_channel().0);
+        browser.receive(LIST, &serde_json::to_vec(list).unwrap(), Instant::now());
+    }
+
+    #[test]
+    fn a_waiting_card_says_why_no_browser_on_another_computer_can_be_used() {
+        for (reason, zh, en) in [
+            ("signed_out", "先用 /login 登录", "sign in with /login"),
+            (
+                "sign_in_again",
+                "/login 重新登录",
+                "sign in again with /login",
+            ),
+            ("not_offered", "不支持", "offers no browsers"),
+            (
+                "taken_over",
+                "告诉 Agent",
+                "Tell the Agent to use them here",
+            ),
+            ("unavailable", "自动重试", "tried again by itself"),
+        ] {
+            let mut browser = browser();
+            hear_list(
+                &mut browser,
+                &json!({"type": "browsers", "reason": reason, "browsers": []}),
+            );
+            assert!(waiting_text(&browser, true).contains(zh), "{reason}");
+            assert!(waiting_text(&browser, false).contains(en), "{reason}");
+            // With a browser on this computer the card says nothing of it.
+            connect(&mut browser, 1, "Work", Instant::now());
+            assert_eq!(remote_absence_text(&browser, false), None, "{reason}");
+        }
+        let mut browser = browser();
+        hear_list(
+            &mut browser,
+            &json!({"type": "browsers", "reason": "connecting", "browsers": []}),
+        );
+        assert_eq!(remote_absence_text(&browser, false), None);
+    }
+
+    #[test]
+    fn a_browser_on_another_computer_is_named_on_the_card_also_when_it_is_the_only_one() {
+        const DESK: u64 = 7;
+        let now = Instant::now();
+        let mut browser = browser();
+        let desk = json!({"id": "desk", "name": "Work", "product": "Chrome", "computer": "studio", "extension_version": "0.2.0"});
+        hear_list(
+            &mut browser,
+            &json!({"type": "browsers", "account": {"id": "u_1", "name": "Ada"}, "browsers": [desk]}),
+        );
+        settle(&mut browser);
+        let (outbound, _queued) = mpsc::unbounded_channel();
+        browser.link(Way::Remote("desk".into()), DESK, outbound);
+        for message in [
+            json!({"type": "browser", "id": "desk", "name": "Work", "product": "Chrome", "computer": "studio", "extension_version": "0.2.0"}),
+            json!({"type": "hello", "extension_version": "0.2.0", "catalog": []}),
+        ] {
+            browser.receive(DESK, &serde_json::to_vec(&message).unwrap(), now);
+        }
+        check(
+            &screen(&browser, 60, 8, true),
+            60,
+            &["┌ ● Connected ", " studio · Chrome · Work "],
+        );
+        browser.unlink(DESK, now);
+        check(
+            &screen(&browser, 40, 8, true),
+            40,
+            &["studio · Chrome · Work went away."],
+        );
+    }
+
     #[test]
     fn a_host_this_tick_does_not_know_is_told_from_a_missing_extension() {
         let mut browser = browser();
         let reason = "the browser still runs an earlier tick-browser. Reload the Tickloop extension or restart the browser, once";
-        browser.unreachable(1, Unreachable::Refused(reason.into()), Instant::now());
+        browser.unreachable(
+            &Way::Local(1),
+            Unreachable::Refused(reason.into()),
+            Instant::now(),
+        );
         let shown = screen(&browser, 40, 8, true);
         check(
             &shown,
@@ -1566,6 +1682,7 @@ mod tests {
             Setup {
                 session: Session::new(Some("hosted:4kqY8bXc2RnT0mWv7sLpQe"), None, 1),
                 socket_directory: PathBuf::from("/tmp/s"),
+                remote_socket_directory: None,
                 registration: Ok(vec![
                     registration::Entry {
                         browser: "Google Chrome",
@@ -1590,7 +1707,7 @@ mod tests {
         );
         assert!(!tall.contains("Registered"), "{tall}");
         assert_eq!(
-            waiting_text(browser.setup(), true),
+            waiting_text(&browser, true),
             "打开装了 Tickloop 扩展的浏览器，它会自己连上。\n没装扩展？在 chrome://extensions 打开开发者模式，选「加载已解压的扩展程序」。\n已把 Microsoft Edge 的主机改指本程序。"
         );
     }

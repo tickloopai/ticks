@@ -13,6 +13,7 @@ use std::{
 use tick_relay::{
     ServedSocket,
     peer::{self, Entry},
+    remote_browsers_directory,
 };
 use tickloop_platform::{
     directories::{named_for_this_user, temporary_of_this_user},
@@ -50,6 +51,12 @@ fn numbered(extension: &str, slot: usize) -> String {
 /// own temporary directory.
 pub fn default_directory() -> io::Result<PathBuf> {
     Ok(temporary_of_this_user()?.join(named_for_this_user(DIRECTORY_NAME)))
+}
+
+/// Where Tickloop's Daemon serves the browsers on other computers: that of the config root this
+/// program uses, as each has an account of its own. None without a config root.
+pub fn remote_directory() -> Option<PathBuf> {
+    remote_browsers_directory(&tick_packages::default_config_root()?).ok()
 }
 
 /// Serves the first free socket in `directory`, creating the directory private to the user. Refused

@@ -29,6 +29,8 @@ pub const MAX_CHAT_TITLE_CHARS: usize = 200;
 const MAX_BROWSER_ID_CHARS: usize = 64;
 /// The longest `name` the user gives a browser, and the longest `product` and `where`.
 const MAX_BROWSER_NAME_CHARS: usize = 40;
+/// The longest `id` and the longest `name` of an account.
+const MAX_ACCOUNT_CHARS: usize = 80;
 /// The longest `computer`.
 pub const MAX_COMPUTER_CHARS: usize = 64;
 /// The longest `label` of a `show_name`.
@@ -51,6 +53,8 @@ pub mod code {
     pub const SOCKET: &str = "socket";
     pub const SESSION: &str = "session";
     pub const PEER: &str = "peer";
+    /// From the Daemon: the browser on another computer is not connected now.
+    pub const NOT_LINKED: &str = "not_linked";
 }
 
 /// A refusal: its `code` and the `message` shown for it.
@@ -109,6 +113,38 @@ pub struct BrowserName {
     pub name: Option<String>,
     /// `Chrome`, `Chromium` or `Edge`.
     pub product: String,
+    /// The Tickloop account its extension is signed in to.
+    #[serde(default)]
+    pub account: Option<Account>,
+}
+
+/// A Tickloop account, as the extension and the Daemon name it.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct Account {
+    pub id: String,
+    /// Empty when the user gave none.
+    #[serde(default)]
+    pub name: String,
+}
+
+impl Account {
+    /// The account with its name on one line; `None` without an id to tell it by.
+    pub fn checked(self) -> Option<Self> {
+        let length = self.id.chars().count();
+        (!self.id.trim().is_empty() && length <= MAX_ACCOUNT_CHARS).then(|| Self {
+            name: one_line(&self.name, MAX_ACCOUNT_CHARS),
+            id: self.id,
+        })
+    }
+
+    /// What people call it by.
+    pub fn called(&self) -> &str {
+        if self.name.is_empty() {
+            "an account without a name"
+        } else {
+            &self.name
+        }
+    }
 }
 
 impl Hello {
@@ -128,6 +164,7 @@ impl Hello {
                 .name
                 .as_deref()
                 .and_then(|name| text_line(name, MAX_BROWSER_NAME_CHARS));
+            browser.account = browser.account.take().and_then(Account::checked);
         }
         self.guidance = self
             .guidance
@@ -318,9 +355,27 @@ pub struct BrowserInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub computer: Option<String>,
     pub extension_version: String,
+    /// The Tickloop account its extension is signed in to. Of a browser on another computer it is
+    /// this computer's own, and left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<Account>,
 }
 
 impl BrowserInfo {
+    /// The browser with its texts within the limits that a host keeps to; `None` without an id to
+    /// know it by.
+    pub fn checked(mut self) -> Option<Self> {
+        if self.id.trim().is_empty() || self.id.chars().count() > MAX_BROWSER_ID_CHARS {
+            return None;
+        }
+        let line = |text: Option<String>, limit| text.and_then(|text| text_line(&text, limit));
+        self.name = line(self.name, MAX_BROWSER_NAME_CHARS);
+        self.product = line(self.product, MAX_BROWSER_NAME_CHARS);
+        self.computer = line(self.computer, MAX_COMPUTER_CHARS);
+        self.extension_version = shorten(&self.extension_version, MAX_VERSION_CHARS);
+        Some(self)
+    }
+
     /// What people call the browser by: its computer, its product and its own name, those it has.
     pub fn label(&self) -> String {
         let parts: Vec<&str> = [&self.computer, &self.product, &self.name]
@@ -478,12 +533,21 @@ pub struct CallError {
     /// A short machine-readable reason, such as `stopped` or `stale_ref`.
     #[serde(default)]
     pub code: Option<String>,
+    /// The call certainly did nothing, so it can be made again. Without it the call may have run.
+    #[serde(default)]
+    pub not_run: bool,
 }
 
 /// A message from a Tick to the native host.
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ToHost<'a> {
+    /// To the Daemon, first: list the browsers on other computers on this connection.
+    Browsers,
+    /// To the Daemon, first: be the host of this browser on another computer.
+    Browser {
+        id: &'a str,
+    },
     Open {
         protocol: u32,
         session: &'a str,
@@ -611,7 +675,7 @@ pub struct Pending {
 // --- Shared --------------------------------------------------------------------------------------
 
 /// The `type` and the fields of a JSON object with a string `type`.
-fn typed(message: &[u8]) -> Option<(String, Map<String, Value>)> {
+pub(crate) fn typed(message: &[u8]) -> Option<(String, Map<String, Value>)> {
     let Ok(Value::Object(object)) = serde_json::from_slice::<Value>(message) else {
         return None;
     };
@@ -779,6 +843,7 @@ mod tests {
                 error: Some(CallError {
                     message: "The user denied this.".into(),
                     code: Some("denied".into()),
+                    not_run: false,
                 }),
             }))
         );
@@ -897,7 +962,8 @@ mod tests {
             json!({"id": "b1", "name": " ", "product": "Edge"}),
             json!(" \n"),
         );
-        assert_eq!(bare.browser.unwrap().name, None);
+        let bare_browser = bare.browser.unwrap();
+        assert_eq!((bare_browser.name, bare_browser.account), (None, None));
         assert_eq!(bare.guidance, None);
 
         let long = hello(
@@ -906,6 +972,23 @@ mod tests {
         );
         assert_eq!(long.browser.unwrap().name.unwrap().chars().count(), 40);
         assert_eq!(long.guidance.unwrap().chars().count(), 16_384);
+        let account = |account: Value| {
+            let browser = json!({"id": "b1", "product": "Chrome", "account": account});
+            hello(browser, Value::Null).browser.unwrap().account
+        };
+        let known = |name: &str| {
+            Some(Account {
+                id: "u_1".into(),
+                name: name.into(),
+            })
+        };
+        assert_eq!(
+            account(json!({"id": "u_1", "name": " Ada\n"})),
+            known("Ada")
+        );
+        assert_eq!(account(json!({"id": "u_1", "name": ""})), known(""));
+        assert_eq!(known("").unwrap().called(), "an account without a name");
+        assert_eq!(account(json!({"id": " ", "name": "Ada"})), None);
         // An extension from before these fields.
         assert_eq!(hello(Value::Null, Value::Null).browser, None);
     }
@@ -919,6 +1002,7 @@ mod tests {
                 product: product.map(str::to_owned),
                 computer: computer.map(str::to_owned),
                 extension_version: "0.2.0".into(),
+                account: None,
             }
             .label()
         };
@@ -1247,11 +1331,15 @@ mod tests {
             product: Some("Chrome".into()),
             computer: Some("macmini2".into()),
             extension_version: "0.2.0".into(),
+            account: Some(Account {
+                id: "u_1".into(),
+                name: "Ada".into(),
+            }),
         };
         let written = ToTick::Browser(&browser).to_vec();
         assert_eq!(
             json(&written),
-            json!({"type": "browser", "id": "b1", "name": "Work", "product": "Chrome", "computer": "macmini2", "extension_version": "0.2.0"})
+            json!({"type": "browser", "id": "b1", "name": "Work", "product": "Chrome", "computer": "macmini2", "extension_version": "0.2.0", "account": {"id": "u_1", "name": "Ada"}})
         );
         assert_eq!(
             parse_from_host(&written).unwrap(),
