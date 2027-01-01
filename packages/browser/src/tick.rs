@@ -1930,23 +1930,17 @@ fn take_argument<T: DeserializeOwned>(
 /// The answer to a call whose files took longer than it had. What it did is unknown unless it
 /// certainly did `not_run`.
 fn too_slow(call: InFlight, not_run: bool) -> Answer {
-    let (outcome, data) = if not_run {
-        (
-            "Nothing was done.",
-            json!({"code": "too_slow", "not_run": true}),
-        )
-    } else {
-        (
-            "Whether it took effect is unknown: look at the page, or for the new file, before deciding whether to try again, and do not repeat it blindly.",
-            json!({"code": OUTCOME_UNKNOWN}),
-        )
-    };
-    let message = format!(
-        "{} was stopped: on their way between the two computers its files were too slow for the {} seconds a call has: {}. {outcome}",
+    let reason = format!(
+        "{} timed out. The {} seconds for the call include transferring these files: {}.",
         call.tool,
         CALL_TIMEOUT.as_secs(),
         call.carried.described(),
     );
+    if !not_run {
+        return unknown(call, reason);
+    }
+    let message = format!("{reason} Nothing was done.");
+    let data = json!({"code": "too_slow", "not_run": true});
     (
         call.request,
         Err(RpcError::new(TOOL_FAILED, message).with_data(data)),
@@ -4615,6 +4609,8 @@ mod tests {
         let answers = browser.expire(late);
         assert_eq!(answers.len(), 1);
         assert_eq!(code(&answers[0]), "outcome_unknown");
+        let message = &answers[0].1.as_ref().unwrap_err().message;
+        assert!(message.contains("timed out") && !message.contains("stopped"));
         assert!(sent(&mut queued).is_empty());
     }
 
