@@ -40,7 +40,7 @@ After installing, ask the Agent in plain words, for example "show me Tesla's K-l
 }
 ```
 
-Only the Tickloop extension may start it. It is rewritten when the package moves or when another Tickloop installation's Browser Tick opened last, and the Tick's card says when it wrote or replaced one; you can delete it to undo the registration. `tick-browser status` shows where it is registered and whether a browser is serving Tickloop. Of two browsers with the extension, such as Chrome and Edge, the one opened first serves; the other takes over when the first closes. How the Tick, the host and the extension talk is in [packages/browser/PROTOCOL.md](packages/browser/PROTOCOL.md).
+Only the Tickloop extension may start it. It is rewritten when the package moves or when another Tickloop installation's Browser Tick opened last, and the Tick's card says when it wrote or replaced one; you can delete it to undo the registration. `tick-browser status` shows where it is registered and whether a browser is serving Tickloop. With several browsers that have the extension, such as Chrome and Edge or two profiles of one, the Agent asks which to use and can have one show its name; later sessions start with the one you chose last. When that browser closes, the session waits for it and never moves to another by itself. The host and the Tick only talk to a `tick-browser`, so after the first update to a version that checks this, reload the extension or restart the browser once when the card asks for it. How they talk is in [packages/browser/PROTOCOL.md](packages/browser/PROTOCOL.md).
 
 ## Packages
 
