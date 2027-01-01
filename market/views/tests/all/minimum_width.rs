@@ -298,7 +298,7 @@ fn every_tick() -> Vec<Scenario> {
         scenario(
             TickKind::Options,
             &[],
-            &[
+            Vec::leak(vec![
                 nearest_mock_expiry_title(),
                 "Spot 100.00",
                 "through",
@@ -310,7 +310,7 @@ fn every_tick() -> Vec<Scenario> {
                 "3.00/3.20",
                 "[ ] expiry",
                 "No last-price substitution",
-            ],
+            ]),
         ),
         scenario(
             TickKind::Reader,

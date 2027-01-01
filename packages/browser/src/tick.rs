@@ -3776,7 +3776,7 @@ mod tests {
         let mut unnamed = listed("work", "mini", "work");
         unnamed.as_object_mut().unwrap().remove("computer");
         let (mut browser, _, _queued) = connected();
-        hear_list(&mut browser, &list(&[unnamed.clone()]), now);
+        hear_list(&mut browser, &list(std::slice::from_ref(&unnamed)), now);
         assert_eq!(ids(&browser), [("work".to_owned(), false)]);
         browser.unlink(1, now);
         browser.expire(now + LOST_WAIT);
@@ -3787,7 +3787,7 @@ mod tests {
         // Its computer stays known, so a copy does not take over from there either.
         browser.unlink(2, now);
         let copy = listed("work", "studio", "work");
-        browser.receive(LIST, &list(&[copy.clone()]), now);
+        browser.receive(LIST, &list(std::slice::from_ref(&copy)), now);
         browser.look(now + REFUSED_RETRY);
         assert!(browser.look_afar(now + REFUSED_RETRY).is_empty());
         assert_eq!(browser.connection(), Connection::Lost);
