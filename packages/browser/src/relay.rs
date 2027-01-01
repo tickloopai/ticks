@@ -559,6 +559,10 @@ pub struct CallResult {
     pub result: Value,
     #[serde(default)]
     pub error: Option<CallError>,
+    /// From the Daemon: the file it wrote for the call, with its `path` and `size`, passed on
+    /// unread.
+    #[serde(default)]
+    pub file: Option<Value>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -587,6 +591,10 @@ pub enum ToHost<'a> {
         /// The title of the Chat that opened the Tick, when Tickloop told it one.
         #[serde(skip_serializing_if = "Option::is_none")]
         chat_title: Option<&'a str>,
+        /// Only to the Daemon: the Tick names the files of a call beside its arguments, so the
+        /// browser can offer the tools that take or bring one.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        transfers: bool,
     },
     /// Tickloop told the Tick its Chat's title, or a new one, after `open`.
     ChatTitle {
@@ -596,6 +604,12 @@ pub enum ToHost<'a> {
         id: u64,
         tool: &'a str,
         args: &'a Value,
+        /// Only to the Daemon: the files of this computer that the call takes to the browser.
+        #[serde(skip_serializing_if = "<[String]>::is_empty")]
+        files: &'a [String],
+        /// Only to the Daemon: where it writes the file that the call brings from the browser.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        save_to: Option<&'a str>,
         /// How many milliseconds are left of the Tick's time for the call as it writes it.
         timeout_ms: u64,
         /// When the Tick gives up on the call, in milliseconds since the Unix epoch.
@@ -877,6 +891,7 @@ mod tests {
                     code: Some("denied".into()),
                     not_run: false,
                 }),
+                file: None,
             }))
         );
 
@@ -1285,6 +1300,7 @@ mod tests {
                     session,
                     title: "ticks",
                     chat_title: Some("Plan the trip"),
+                    transfers: false,
                 }
                 .to_vec()
             ),
@@ -1305,6 +1321,8 @@ mod tests {
                     id: 7,
                     tool: "read_page",
                     args: &args,
+                    files: &[],
+                    save_to: None,
                     timeout_ms: 55000,
                     deadline_ms: 1_762_700_055_000,
                 }

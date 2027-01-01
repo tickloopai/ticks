@@ -6,7 +6,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use serde_json::json;
+use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 use tick_protocol::{FileArguments, ScreenDeclaration, TickDescriptor, TickTool};
 use tick_sdk::stream::Describe;
@@ -31,6 +31,10 @@ pub const SHOW_BROWSER_TOOL: &str = "show_browser";
 /// paths.
 const UPLOAD_TOOL: &str = "upload_file";
 const UPLOAD_PATHS: &str = "paths";
+/// The extension's tool that brings a download from a browser on another computer, and the argument
+/// the Tick adds to it: where on this computer the file goes, which is not the extension's to know.
+const DOWNLOAD_TOOL: &str = "fetch_download";
+const DOWNLOAD_PATH: &str = "save_to";
 
 /// The fewest rows the card stays usable at, its frame included.
 pub const MIN_ROWS: u16 = 6;
@@ -57,19 +61,16 @@ impl Catalog {
 
     /// Serves the `tools` of the extension in `browser` from now on, described by its `guidance`, or
     /// says why they cannot be: the same checks the host makes of a description, so an accepted
-    /// catalog never fails `tick/describe`. The tool that uploads files is declared as such, so that
-    /// Tickloop decides on each file as on its own reading of it.
+    /// catalog never fails `tick/describe`. The tools that open files of this computer are declared
+    /// as such, so that Tickloop decides on each file as on its own reading or writing of it.
     pub fn serve(
         &self,
         browser: &Identity,
         mut tools: Vec<TickTool>,
         guidance: Option<String>,
     ) -> Result<(), String> {
-        for upload in tools.iter_mut().filter(|tool| tool.name == UPLOAD_TOOL) {
-            upload.files = Some(FileArguments {
-                reads: Some(UPLOAD_PATHS.to_owned()),
-                writes: None,
-            });
+        for tool in &mut tools {
+            declare_files(tool);
         }
         check(&tools, guidance.as_deref())?;
         *self.served() = Some(Served {
@@ -109,6 +110,35 @@ impl Catalog {
             ),
             None => descriptor(None, vec![status_tool()], None),
         }
+    }
+}
+
+/// Says which argument of the extension's `tool` names files of this computer, when one does.
+fn declare_files(tool: &mut TickTool) {
+    match tool.name.as_str() {
+        UPLOAD_TOOL => {
+            tool.files = Some(FileArguments {
+                reads: Some(UPLOAD_PATHS.to_owned()),
+                writes: None,
+            });
+        }
+        DOWNLOAD_TOOL => {
+            let schema = &mut tool.input_schema;
+            if let Some(Value::Object(properties)) = schema.get_mut("properties") {
+                properties.insert(
+                    DOWNLOAD_PATH.to_owned(),
+                    json!({"type": "string", "description": "The absolute path of the new file on your computer, its name included. Missing folders are made. Where something is already, nothing is done."}),
+                );
+            }
+            if let Some(Value::Array(required)) = schema.get_mut("required") {
+                required.push(json!(DOWNLOAD_PATH));
+            }
+            tool.files = Some(FileArguments {
+                reads: None,
+                writes: Some(DOWNLOAD_PATH.to_owned()),
+            });
+        }
+        _ => (),
     }
 }
 
@@ -359,6 +389,38 @@ mod tests {
                     None
                 )
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn a_download_from_another_computer_is_given_the_path_it_is_written_to() {
+        let catalog = Catalog::default();
+        let download = TickTool {
+            input_schema: json!({
+                "type": "object",
+                "properties": {"download_id": {"type": "integer"}, "name": {"type": "string"}},
+                "required": ["download_id", "name"],
+            }),
+            ..tool("fetch_download", true)
+        };
+        catalog
+            .serve(&browser("work", "studio"), vec![download], None)
+            .unwrap();
+        let served = catalog.extension_tool("fetch_download").unwrap();
+        assert_eq!(
+            served.files,
+            Some(FileArguments {
+                reads: None,
+                writes: Some("save_to".into()),
+            })
+        );
+        assert_eq!(
+            served.input_schema["properties"]["save_to"]["type"],
+            "string"
+        );
+        assert_eq!(
+            served.input_schema["required"],
+            json!(["download_id", "name", "save_to"])
         );
     }
 

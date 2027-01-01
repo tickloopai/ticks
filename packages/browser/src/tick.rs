@@ -18,7 +18,7 @@ use crossterm::{
 };
 use futures_util::{Stream, StreamExt};
 use ratatui::{Terminal, backend::Backend, layout::Size};
-use serde::Serialize;
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 use tick_market::{
     config::Settings,
@@ -26,7 +26,7 @@ use tick_market::{
     terminal::{CLICKS_ON, TerminalSession, VisibleTerminalSession},
     viewport::{CardRows, KeyBubbling},
 };
-use tick_protocol::{INVALID_PARAMS, TOOL_FAILED};
+use tick_protocol::{FileArguments, INVALID_PARAMS, TOOL_FAILED};
 use tick_provider::error::{Error, Result};
 use tick_relay::{REMOTE_BROWSERS_SOCKET, frame};
 use tick_sdk::stream::{InboundFrame, RpcError, TickStream, ToolRequest};
@@ -1004,6 +1004,7 @@ impl Browser {
         else {
             return;
         };
+        let transfers = way.is_remote();
         let Some(link) = self.links.get_mut(way) else {
             return;
         };
@@ -1017,6 +1018,7 @@ impl Browser {
             session: &session.id,
             title: &session.title,
             chat_title: self.chat_title.as_deref(),
+            transfers,
         });
     }
 
@@ -1190,7 +1192,11 @@ impl Browser {
             self.work.end(tab, now);
         }
         if result.ok {
-            return Some((call.request, Ok(result.result)));
+            let answer = match result.file {
+                Some(file) => json!({"result": result.result, "file": file}),
+                None => result.result,
+            };
+            return Some((call.request, Ok(answer)));
         }
         let error = result.error.unwrap_or_else(|| relay::CallError {
             message: format!("{} failed without saying why", call.tool),
@@ -1435,9 +1441,18 @@ impl Browser {
     }
 
     /// Relays a call to the extension, which answers it later.
-    fn relay(&mut self, request: ToolRequest, now: Instant) -> std::result::Result<(), RpcError> {
+    fn relay(
+        &mut self,
+        mut request: ToolRequest,
+        now: Instant,
+    ) -> std::result::Result<(), RpcError> {
         let Some(tool) = self.catalog.extension_tool(&request.tool) else {
             return Err(RpcError::unknown_tool(&request.tool));
+        };
+        // A browser on this computer opens the files itself, by the paths in the arguments.
+        let carried = match &tool.files {
+            Some(named) if self.is_remote() => Carried::take(&mut request.args, named)?,
+            _ => Carried::default(),
         };
         let id = self.next_call;
         // The call is written now, so all of the Tick's time for it is left. The deadline on the
@@ -1448,6 +1463,8 @@ impl Browser {
             id,
             tool: &tool.name,
             args: &request.args,
+            files: &carried.files,
+            save_to: carried.save_to.as_deref(),
             timeout_ms: u64::try_from(CALL_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
             deadline_ms: unix_ms(SystemTime::now() + CALL_TIMEOUT),
         }
@@ -1747,6 +1764,42 @@ impl Browser {
             .get(way)
             .is_some_and(|link| link.outbound.send(frame).is_ok())
     }
+}
+
+/// The files of a call to a browser on another computer, which the Daemon moves between the two.
+#[derive(Default)]
+struct Carried {
+    files: Vec<String>,
+    save_to: Option<String>,
+}
+
+impl Carried {
+    /// Takes the files out of `args`, where `named` says they are: a path of this computer is
+    /// nothing to the browser on the other one.
+    fn take(args: &mut Value, named: &FileArguments) -> std::result::Result<Self, RpcError> {
+        Ok(Self {
+            files: match &named.reads {
+                Some(argument) => take_argument(args, argument)?,
+                None => Vec::new(),
+            },
+            save_to: match &named.writes {
+                Some(argument) => Some(take_argument(args, argument)?),
+                None => None,
+            },
+        })
+    }
+}
+
+fn take_argument<T: DeserializeOwned>(
+    args: &mut Value,
+    argument: &str,
+) -> std::result::Result<T, RpcError> {
+    let value = args.get_mut(argument).map_or(Value::Null, Value::take);
+    if let Some(args) = args.as_object_mut() {
+        args.remove(argument);
+    }
+    serde_json::from_value(value)
+        .map_err(|error| RpcError::new(INVALID_PARAMS, format!("{argument}: {error}")))
 }
 
 /// The text a call gives for `argument`, when it gives one.
@@ -2388,6 +2441,13 @@ mod tests {
 
     fn open() -> Value {
         json!({"type": "open", "protocol": 2, "session": SESSION, "title": "ticks"})
+    }
+
+    /// The `open` a browser on another computer gets.
+    fn open_afar() -> Value {
+        let mut open = open();
+        open["transfers"] = json!(true);
+        open
     }
 
     fn connected() -> (Browser, Catalog, mpsc::UnboundedReceiver<Vec<u8>>) {
@@ -3577,7 +3637,7 @@ mod tests {
         hear_list(&mut browser, &list(&[desk()]), now);
         browser.expire(now + SETTLE_TIME);
         let mut queued = reach(&mut browser, 1, "desk", now);
-        assert_eq!(sent(&mut queued), [open()]);
+        assert_eq!(sent(&mut queued), [open_afar()]);
         browser.receive(1, &hello(&[("read_page", false), ("computer", true)]), now);
         assert!(browser.is_connected() && browser.is_remote());
         (browser, queued)
@@ -3674,7 +3734,7 @@ mod tests {
         assert!(browser.look_afar(now).is_empty());
         browser.expire(now + LOST_WAIT);
         let mut afar = reach(&mut browser, 2, "work", now + LOST_WAIT);
-        assert_eq!(sent(&mut afar), [open()]);
+        assert_eq!(sent(&mut afar), [open_afar()]);
         assert!(sent(&mut queued).is_empty());
 
         // Listed by the Daemon first, and the only one.
@@ -3682,7 +3742,7 @@ mod tests {
         hear_list(&mut browser, &list(&[listed("work", "mini", "work")]), now);
         browser.expire(now + SETTLE_TIME);
         let mut afar = reach(&mut browser, 1, "work", now);
-        assert_eq!(sent(&mut afar), [open()]);
+        assert_eq!(sent(&mut afar), [open_afar()]);
         browser.receive(1, &hello(&[("read_page", false)]), now);
         let mut local = connect(&mut browser, 1, 2, "work", now);
         assert_eq!(ids(&browser), [("work".to_owned(), true)]);
@@ -3755,7 +3815,7 @@ mod tests {
         let chosen = use_remote(2, "work", "studio · Chrome · work");
         assert!(browser.call(chosen, now).is_none());
         let mut copy = reach(&mut browser, 2, "work", now);
-        assert_eq!(sent(&mut copy), [open()]);
+        assert_eq!(sent(&mut copy), [open_afar()]);
         browser.receive(2, &hello(&[("read_page", false), ("computer", true)]), now);
         assert!(browser.is_connected() && browser.is_remote());
         // A call allowed for the one here is stale in the copy.
@@ -3781,7 +3841,7 @@ mod tests {
         browser.unlink(1, now);
         browser.expire(now + LOST_WAIT);
         let mut afar = reach(&mut browser, 2, "work", now + LOST_WAIT);
-        assert_eq!(sent(&mut afar), [open()]);
+        assert_eq!(sent(&mut afar), [open_afar()]);
         browser.receive(2, &hello(&[("read_page", false)]), now);
 
         // Its computer stays known, so a copy does not take over from there either.
@@ -3923,7 +3983,7 @@ mod tests {
         let chosen = use_remote(2, "s1", "studio · Chrome · Home");
         assert!(browser.call(chosen, now).is_none());
         let mut queued = reach(&mut browser, 2, "s1", now);
-        assert_eq!(sent(&mut queued), [open()]);
+        assert_eq!(sent(&mut queued), [open_afar()]);
         let answers = browser.receive(2, &hello(&[("read_page", false)]), now);
         assert_eq!(
             answers[0].1.clone().unwrap()["browser"],
@@ -3940,7 +4000,7 @@ mod tests {
         assert!(sent(&mut work).is_empty());
         hear_list(&mut later, &list(&[listed("s1", "studio", "Home")]), now);
         let mut queued = reach(&mut later, 2, "s1", now);
-        assert_eq!(sent(&mut queued), [open()]);
+        assert_eq!(sent(&mut queued), [open_afar()]);
         assert!(sent(&mut work).is_empty());
     }
 
@@ -4004,10 +4064,93 @@ mod tests {
         // It is listed again: the session opens in it, and nothing else is sent.
         browser.receive(LIST, &list(&[desk()]), now);
         let mut again = reach(&mut browser, 3, "desk", now);
-        assert_eq!(sent(&mut again), [open()]);
+        assert_eq!(sent(&mut again), [open_afar()]);
         browser.receive(3, &hello(&[("read_page", false)]), now);
         assert!(browser.is_connected());
         assert!(sent(&mut again).is_empty() && sent(&mut work).is_empty());
+    }
+
+    /// The tools that take and bring a file, as the extension offers them on another computer.
+    fn file_tools() -> Vec<u8> {
+        let tool = |name: &str, properties: Value| {
+            let required: Vec<_> = properties.as_object().unwrap().keys().cloned().collect();
+            json!({
+                "name": name, "description": "A tool.", "mutates": true,
+                "input_schema": {"type": "object", "properties": properties, "required": required},
+            })
+        };
+        encoded(&json!({
+            "type": "hello", "extension_version": "0.4.0",
+            "catalog": [
+                tool("upload_file", json!({"ref": {"type": "string"}, "paths": {"type": "array"}})),
+                tool("fetch_download", json!({"download_id": {"type": "integer"}, "name": {"type": "string"}})),
+            ],
+        }))
+    }
+
+    fn with_args(id: u64, tool: &str, args: Value) -> ToolRequest {
+        ToolRequest {
+            args,
+            ..request(id, tool)
+        }
+    }
+
+    #[test]
+    fn the_files_of_a_call_go_to_the_daemon_beside_its_arguments() {
+        let (mut browser, mut queued) = connected_afar();
+        let now = Instant::now();
+        browser.receive(1, &file_tools(), now);
+        let paths = json!(["/Users/ada/b.pdf", "/Users/ada/a.pdf"]);
+        let upload = with_args(10, "upload_file", json!({"ref": "e7", "paths": paths}));
+        assert!(browser.call(upload, now).is_none());
+        let download = json!({"download_id": 31, "name": "r.pdf", "save_to": "/Users/ada/r.pdf"});
+        let download = with_args(11, "fetch_download", download);
+        assert!(browser.call(download, now).is_none());
+        let mut calls = sent(&mut queued);
+        for call in &mut calls {
+            call.as_object_mut().unwrap().remove("deadline_ms");
+        }
+        assert_eq!(
+            calls,
+            [
+                json!({"type": "call", "id": 1, "tool": "upload_file", "args": {"ref": "e7"}, "files": paths, "timeout_ms": 55000}),
+                json!({"type": "call", "id": 2, "tool": "fetch_download", "args": {"download_id": 31, "name": "r.pdf"}, "save_to": "/Users/ada/r.pdf", "timeout_ms": 55000}),
+            ]
+        );
+        let file = json!({"path": "/Users/ada/r.pdf", "size": 48213});
+        let saved = json!({"type": "result", "id": 2, "ok": true, "result": "Sent.", "file": file});
+        let answers = browser.receive(1, &encoded(&saved), now);
+        assert_eq!(
+            answers[0].1.clone().unwrap(),
+            json!({"result": "Sent.", "file": file})
+        );
+
+        // Without a path that can be read, nothing is sent.
+        for args in [
+            json!({"download_id": 31, "name": "r.pdf"}),
+            json!({"download_id": 31, "name": "r.pdf", "save_to": 7}),
+        ] {
+            let malformed = with_args(12, "fetch_download", args);
+            let (_, refused) = browser.call(malformed, now).unwrap();
+            assert_eq!(refused.unwrap_err().code, INVALID_PARAMS);
+        }
+        assert!(sent(&mut queued).is_empty());
+    }
+
+    #[test]
+    fn a_browser_on_this_computer_gets_the_paths_as_arguments() {
+        let (mut browser, _, mut queued) = connected();
+        let now = Instant::now();
+        browser.receive(1, &file_tools(), now);
+        let args = json!({"ref": "e7", "paths": ["/Users/ada/a.pdf"]});
+        assert!(
+            browser
+                .call(with_args(10, "upload_file", args.clone()), now)
+                .is_none()
+        );
+        let call = &sent(&mut queued)[0];
+        assert_eq!(call["args"], args);
+        assert!(call.get("files").is_none());
     }
 
     #[test]
@@ -4062,7 +4205,7 @@ mod tests {
         let later = now + REFUSED_RETRY;
         browser.look(later);
         let mut queued = reach(&mut browser, 2, "desk", later);
-        assert_eq!(sent(&mut queued), [open()]);
+        assert_eq!(sent(&mut queued), [open_afar()]);
     }
 
     #[test]
@@ -4085,7 +4228,7 @@ mod tests {
         assert_eq!(browser.data()["connection"], "lost");
         browser.receive(LIST, &list(&[desk()]), later);
         let mut again = reach(&mut browser, 2, "desk", later);
-        assert_eq!(sent(&mut again), [open()]);
+        assert_eq!(sent(&mut again), [open_afar()]);
     }
 
     #[test]

@@ -170,8 +170,10 @@ Tickloop prepare its calls again. A call prepared, or allowed by the user, for o
 once the Tick uses another one, also when both have the same tools.
 
 The Tick declares the argument `paths` of a tool named `upload_file` as the files it reads (`files` in the Tick
-protocol), so Tickloop decides on each of them as on its own reading of a file and hands on the resolved paths. A
-Tickloop from before that field checks none. A catalog whose `upload_file` has no `paths` is refused by the Tick.
+protocol), so Tickloop decides on each of them as on its own reading of a file and hands on the resolved paths. To a tool
+named `fetch_download`, which only a browser on another computer offers, it adds the argument `save_to`, where the file is
+written, and declares it likewise as a file the tool writes. A Tickloop from before that field checks none. A catalog in
+which the schema of such a tool cannot hold the argument is refused by the Tick.
 
 `browser`, optional: who this browser is, as no interface of Chrome tells a program which profile it talks to.
 
@@ -547,6 +549,20 @@ the browser's host: what "Tick ↔ native host" says of the messages and their o
 - The connection ends when the browser leaves the list. The Tick connects again once the list has it again.
 
 Neither the Daemon nor the Tick sends a call again.
+
+**Files.** The browser cannot open a file of this computer, so the Daemon reads and writes it and the service carries it
+over. `open` has `"transfers": true`, without which the browser's catalog comes without `upload_file` and
+`fetch_download`. The Tick takes the paths out of `args` and puts them beside it, as Tickloop gave them:
+
+```json
+{"type": "call", "id": 9, "tool": "upload_file", "args": {"ref": "e7"}, "files": ["/Users/ada/report.pdf"], "timeout_ms": 55000, "deadline_ms": 1762700055000}
+{"type": "call", "id": 10, "tool": "fetch_download", "args": {"download_id": 31, "name": "report.pdf"}, "save_to": "/Users/ada/work/report.pdf", "timeout_ms": 55000, "deadline_ms": 1762700055000}
+{"type": "result", "id": 10, "ok": true, "result": "…", "file": {"path": "/Users/ada/work/report.pdf", "size": 48213}}
+```
+
+A result with a `file` is answered as `{"result": …, "file": …}`. The Tick sees no content of a file. The time for a call
+covers its files and stays 55 seconds, as Tickloop ends a `tick/call` after 60. A browser on this computer gets the paths
+in `args` and opens the files itself.
 
 ## Which browser a Tick uses
 
