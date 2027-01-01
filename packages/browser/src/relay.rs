@@ -19,8 +19,6 @@ const MAX_VERSION_CHARS: usize = 64;
 /// The longest refusal or error the Tick keeps, shows and sends: its text can quote what the
 /// extension sent.
 pub const MAX_MESSAGE_CHARS: usize = 400;
-/// The longest tool name the Tick keeps of a pending item.
-const MAX_TOOL_CHARS: usize = 128;
 /// The longest `session` a Tick names itself by.
 pub const MAX_SESSION_CHARS: usize = 128;
 /// The longest session `title`.
@@ -346,7 +344,7 @@ pub struct CallResult {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct CallError {
     pub message: String,
-    /// A short machine-readable reason, such as `denied` or `hand_back`.
+    /// A short machine-readable reason, such as `stopped` or `stale_ref`.
     #[serde(default)]
     pub code: Option<String>,
 }
@@ -453,7 +451,8 @@ pub struct Tab {
     pub active: bool,
 }
 
-/// Something that waits for the user: an `approval` or a `hand_back` step.
+/// A step left to the user, such as paying or entering a password, of the kind `user_step`. An
+/// extension from before that kind also sends what it asks the user itself.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Pending {
     pub id: String,
@@ -461,13 +460,9 @@ pub struct Pending {
     pub summary: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub domain: Option<String>,
-    /// The tool whose call waits on this approval, for one that lets the Agent on a site.
+    /// The tab the step is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool: Option<String>,
-    /// For an approval: the link that opens it in the browser with the extension, for the card and
-    /// for the Agent to give the user.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub open_url: Option<String>,
+    pub tab_id: Option<i64>,
 }
 
 // --- Shared --------------------------------------------------------------------------------------
@@ -532,15 +527,6 @@ impl BrowserState {
                 .domain
                 .as_deref()
                 .map(|domain| shorten(domain, MAX_TITLE_CHARS));
-            pending.tool = pending
-                .tool
-                .as_deref()
-                .map(|tool| shorten(tool, MAX_TOOL_CHARS));
-            // A link cut short opens nothing: one too long goes.
-            pending.open_url = pending
-                .open_url
-                .take()
-                .filter(|url| url.chars().count() <= MAX_URL_CHARS);
         }
         self.last_event = self
             .last_event
@@ -1041,11 +1027,10 @@ mod tests {
             pending: (0..40)
                 .map(|id| Pending {
                     id: id.to_string(),
-                    kind: "approval".into(),
+                    kind: "user_step".into(),
                     summary: "s".repeat(1000),
                     domain: None,
-                    tool: Some("x".repeat(1000)),
-                    open_url: Some(format!("https://tickloop.ai/#{}", "u".repeat(id * 100))),
+                    tab_id: Some(id),
                 })
                 .collect(),
             last_event: Some("e".repeat(1000)),
@@ -1057,12 +1042,8 @@ mod tests {
         assert!(state.tabs[0].title.ends_with('…'));
         assert_eq!(state.tabs[0].url.chars().count(), MAX_URL_CHARS);
         assert_eq!(state.pending.len(), MAX_PENDING);
-        assert_eq!(
-            state.pending[0].tool.as_ref().unwrap().chars().count(),
-            MAX_TOOL_CHARS
-        );
-        assert!(state.pending[10].open_url.is_some());
-        assert_eq!(state.pending[11].open_url, None);
+        assert_eq!(state.pending[0].summary.chars().count(), MAX_SUMMARY_CHARS);
+        assert_eq!(state.pending[1].tab_id, Some(1));
         assert_eq!(state.last_event.unwrap().chars().count(), MAX_SUMMARY_CHARS);
         assert_eq!(shorten("short", 10), "short");
     }

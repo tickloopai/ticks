@@ -24,7 +24,7 @@ use tokio::time::Instant;
 
 use crate::{
     EXTENSION_STORE_URL, registration,
-    relay::{Pending, Tab},
+    relay::Tab,
     tick::{Browser, Connection, Notice, Setup},
     work::Mark,
 };
@@ -131,7 +131,7 @@ pub fn wanted_rows(browser: &Browser, view: &View, settings: &Settings, columns:
             Connection::Waiting => wrapped_rows(&waiting_text(browser.setup(), zh), true, width),
             Connection::Connecting => 1,
             Connection::Refused { message } => wrapped_rows(message, true, width),
-            Connection::Connected { .. } => connected_rows(browser, settings, width),
+            Connection::Connected { .. } => connected_rows(browser),
         }
     };
     u16::try_from(content)
@@ -301,10 +301,8 @@ fn draw(
 }
 
 /// What a connected card lists, by what there is: the session's tabs, the current one first and
-/// marked, each with its site; what waits for the user, an approval with the link that opens it on
-/// the row under it when the link fits whole. Every waiting item gets a row before the rest, then
-/// one tab, then the links; the rows left go to the other tabs, the last of them saying how many
-/// more there are when they do not all fit.
+/// marked, each with its site; then the steps left to the user. Every step gets a row before the
+/// tabs, the last row of which says how many more there are when they do not all fit.
 fn connected_lines(lines: &mut Lines<'_, '_>, browser: &Browser, zh: bool, now: Instant) {
     let styles = lines.settings.styles();
     let state = browser.state();
@@ -321,17 +319,8 @@ fn connected_lines(lines: &mut Lines<'_, '_>, browser: &Browser, zh: bool, now: 
         taken
     };
     let pending = take(state.pending.len());
-    let wanted_tab_rows = tabs.len().max(1);
-    let mut tab_rows = take(1);
+    let tab_rows = take(tabs.len().max(1));
     let columns = usize::from(lines.area.width).saturating_sub(2);
-    let links: Vec<Option<String>> = state
-        .pending
-        .iter()
-        .take(pending)
-        .map(|item| link(item, columns, lines.settings).map(str::to_owned))
-        .collect();
-    let mut shown_links = take(links.iter().flatten().count());
-    tab_rows += take(wanted_tab_rows - tab_rows);
     let is_marked = |tab: &Tab| browser.mark(tab.id, now).is_some();
     let (shown, more) = tabs_in_view(&tabs, tab_rows, is_marked);
     // An empty group says where pages will show, when a row is spare.
@@ -384,24 +373,13 @@ fn connected_lines(lines: &mut Lines<'_, '_>, browser: &Browser, zh: bool, now: 
             styles.muted_text,
         );
     }
-    for (pending, link) in state.pending.iter().take(pending).zip(links) {
-        let label = match (pending.kind.as_str(), zh) {
-            ("hand_back", true) => "要你亲手做",
-            ("hand_back", false) => "Yours to do",
-            (_, true) => "等你批准",
-            (_, false) => "To approve",
+    for step in state.pending.iter().take(pending) {
+        let label = if zh {
+            "要你亲手做："
+        } else {
+            "Yours to do: "
         };
-        let separator = if zh { "：" } else { ": " };
-        lines.line(
-            &format!("! {label}{separator}{}", pending.summary),
-            styles.error,
-        );
-        if let Some(link) = link
-            && shown_links > 0
-        {
-            shown_links -= 1;
-            lines.line(&format!("  {link}"), styles.error);
-        }
+        lines.line(&format!("! {label}{}", step.summary), styles.error);
     }
 }
 
@@ -428,31 +406,17 @@ fn tabs_in_view<'a>(
     (listed, more)
 }
 
-/// The rows a connected card fills with everything in view, as [`connected_lines`] lays them out
-/// in a content area `width` columns wide: every waiting item and the link under it, every tab
-/// (or the line saying there is none and the one saying where pages will show).
-fn connected_rows(browser: &Browser, settings: &Settings, width: u16) -> usize {
+/// The rows a connected card fills with everything in view, as [`connected_lines`] lays them out:
+/// every step left to the user and every tab (or the line saying there is none and the one
+/// saying where pages will show).
+fn connected_rows(browser: &Browser) -> usize {
     let state = browser.state();
-    let columns = usize::from(width).saturating_sub(2);
-    let links = state
-        .pending
-        .iter()
-        .filter(|item| link(item, columns, settings).is_some())
-        .count();
     let tabs = if state.tabs.is_empty() {
         2
     } else {
         state.tabs.len()
     };
-    state.pending.len() + links + tabs
-}
-
-/// The link that opens what `item` waits for, when it fits whole in `columns`: a link cut short
-/// opens nothing.
-fn link<'a>(item: &'a Pending, columns: usize, settings: &Settings) -> Option<&'a str> {
-    item.open_url
-        .as_deref()
-        .filter(|url| width(url, settings.ambiguous_width) <= columns)
+    state.pending.len() + tabs
 }
 
 /// `title`, then its site when both fit in `columns`. When they do not, the site goes, unless
@@ -810,7 +774,9 @@ mod tests {
     /// A browser connected on a checkout page with something to do.
     fn connected(url: &str) -> Browser {
         let mut browser = browser();
-        let (outbound, _queued) = mpsc::unbounded_channel();
+        let (outbound, queued) = mpsc::unbounded_channel();
+        // The connection takes what a test sends for as long as the browser lives.
+        std::mem::forget(queued);
         browser.link(1, outbound);
         let hello = json!({
             "type": "hello", "extension_version": "0.1.0",
@@ -823,7 +789,7 @@ mod tests {
                     {"id": 4, "title": "Checkout — Example Shop", "url": url, "active": true},
                     {"id": 5, "title": "Docs", "url": "https://docs.example.com/", "active": false}
                 ],
-                "pending": [{"id": "h1", "kind": "hand_back", "summary": "Pay ¥299.00"}]
+                "pending": [{"id": "s1", "kind": "user_step", "summary": "Pay ¥299.00", "tab_id": 4}]
             }
         });
         let now = Instant::now();
@@ -1027,7 +993,9 @@ mod tests {
     /// A browser connected with `tabs` and `pending`.
     fn with(tabs: Value, pending: Value) -> Browser {
         let mut browser = browser();
-        let (outbound, _queued) = mpsc::unbounded_channel();
+        let (outbound, queued) = mpsc::unbounded_channel();
+        // The connection takes what a test sends for as long as the browser lives.
+        std::mem::forget(queued);
         browser.link(1, outbound);
         let now = Instant::now();
         let hello = json!({
@@ -1067,7 +1035,8 @@ mod tests {
             &["No tab in the group yet", "Pages the Agent opens show here"],
         );
 
-        let pending = json!([{"id": "a1", "kind": "approval", "summary": "Allow site5.example"}]);
+        let pending =
+            json!([{"id": "s1", "kind": "user_step", "summary": "Enter the code", "tab_id": 5}]);
         let mut busy = with(many_tabs(), pending);
         read(&mut busy, 5, Instant::now());
         let tall = screen(&busy, 40, 8, true);
@@ -1078,7 +1047,7 @@ mod tests {
                 "▸ Page 5 · site5.example",
                 "  Page 3 · site3.example",
                 "  8 more tabs",
-                "! To approve: Allow site5.example",
+                "! Yours to do: Enter the code",
             ],
         );
         assert!(!tall.contains("read_page"), "{tall}");
@@ -1092,7 +1061,7 @@ mod tests {
             &[
                 "▸ Page 5 · site5.example",
                 "  10 more tabs",
-                "! To approve: Allow",
+                "! Yours to do: Enter the",
             ],
         );
     }
@@ -1205,38 +1174,6 @@ mod tests {
     }
 
     #[test]
-    fn an_approval_shows_the_link_that_opens_it_under_it_when_the_link_fits_whole() {
-        let link = "https://tickloop.ai/#tickloop-approve=s/a1";
-        let pending = json!([
-            {"id": "a1", "kind": "approval", "summary": "Allow site.example", "open_url": link},
-            {"id": "h1", "kind": "hand_back", "summary": "Pay ¥299.00"},
-        ]);
-        let page =
-            json!([{"id": 1, "title": "Page", "url": "https://site.example/", "active": true}]);
-        let browser = with(page, pending);
-        let wide = screen(&browser, 50, 8, true);
-        check(
-            &wide,
-            50,
-            &[
-                "! To approve: Allow site.example",
-                &format!("  {link}"),
-                "! Yours to do: Pay ¥299.00",
-            ],
-        );
-        let shown: Vec<&str> = wide.lines().collect();
-        let row = shown
-            .iter()
-            .position(|line| line.contains("To approve"))
-            .unwrap();
-        assert!(shown[row + 1].contains(link), "{wide}");
-        // Too narrow for the whole link, the card leaves it out rather than cut it.
-        let narrow = screen(&browser, 40, 8, true);
-        check(&narrow, 40, &["! To approve: Allow site.example"]);
-        assert!(!narrow.contains("tickloop-approve"), "{narrow}");
-    }
-
-    #[test]
     fn a_card_dragged_down_to_30_by_6_is_laid_out_afresh_at_every_size() {
         let browser = connected("https://shop.example.com/");
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
@@ -1280,7 +1217,6 @@ mod tests {
 
     #[test]
     fn the_rows_a_card_wants_are_the_rows_its_content_fills() {
-        let link = "https://tickloop.ai/#tickloop-approve=s/a1";
         let tabs: Vec<Value> = (0..4)
             .map(|id| json!({"id": id, "title": format!("Page {id}"), "url": format!("https://site{id}.example/"), "active": id == 0}))
             .collect();
@@ -1292,7 +1228,7 @@ mod tests {
             connected("https://shop.example.com/checkout"),
             with(
                 json!(tabs),
-                json!([{"id": "a1", "kind": "approval", "summary": "Allow site0.example", "open_url": link}]),
+                json!([{"id": "s1", "kind": "user_step", "summary": "Sign in", "tab_id": 0}]),
             ),
         ];
         for browser in &cards {
@@ -1311,8 +1247,7 @@ mod tests {
             wanted_rows(browser, &view(true), &settings(true), columns)
         };
         assert_eq!(rows(&cards[3], 40), 2 + 2);
-        // Four tabs, an approval with its link where it fits whole.
-        assert_eq!(rows(&cards[5], 50), 2 + 4 + 2);
+        // Four tabs and a step left to the user.
         assert_eq!(rows(&cards[5], 40), 2 + 4 + 1);
         // The help lists its keys, whatever the card shows behind it.
         let help = View {

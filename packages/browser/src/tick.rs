@@ -517,41 +517,8 @@ impl Browser {
         }
         calls
             .into_iter()
-            .map(|call| match self.approval_for(&call.tool) {
-                Some((approval, link)) => self.awaiting(call, &approval, link.as_deref()),
-                None => self.unanswered(call, &how, "timed_out"),
-            })
+            .map(|call| self.unanswered(call, &how, "timed_out"))
             .collect()
-    }
-
-    /// The summary of what waits for the user's approval before a call to `tool` can go on, with
-    /// the link that opens it when it has one.
-    fn approval_for(&self, tool: &str) -> Option<(String, Option<String>)> {
-        self.state
-            .pending
-            .iter()
-            .find(|item| item.kind == "approval" && item.tool.as_deref() == Some(tool))
-            .map(|item| (item.summary.clone(), item.open_url.clone()))
-    }
-
-    /// The answer to a call that ran out of time while an approval for its tool waited for the
-    /// user: it has not run, and goes on only once the user approves. The approval's link, when it
-    /// has one, is for the Agent to give the user.
-    fn awaiting(&self, call: InFlight, approval: &str, link: Option<&str>) -> Answer {
-        let mut message = format!(
-            "Waiting for the user to approve \"{approval}\" in the browser's side panel before {tool} can go on. Tell the user in one sentence what to approve there and end your turn, subscribed to this Tick (subscribe with TickManage first if this Chat is not); when a state update shows it allowed, call {tool} again, and when it shows it denied, stop",
-            tool = call.tool
-        );
-        if let Some(link) = link {
-            message.push_str(&format!(
-                ". The user can open {link} to approve it; give them this link"
-            ));
-        }
-        (
-            call.request,
-            Err(RpcError::new(TOOL_FAILED, message)
-                .with_data(json!({"code": "waiting_for_approval"}))),
-        )
     }
 
     /// Asks the extension to stop what it is doing for this session; false when none is connected.
@@ -1342,65 +1309,6 @@ mod tests {
     }
 
     #[test]
-    fn a_call_that_runs_out_of_time_on_an_approval_for_its_tool_waits_for_the_user() {
-        let pending = |items: Value| {
-            serde_json::to_vec(
-                &json!({"type": "update", "state": {"tabs": [home()], "pending": items}}),
-            )
-            .unwrap()
-        };
-        let approval = json!({
-            "id": "approval-3",
-            "kind": "approval",
-            "summary": "Allow the Agent on github.com (computer)",
-            "domain": "github.com",
-            "tool": "computer",
-            "open_url": "https://tickloop.ai/#tickloop-approve=s/approval-3",
-        });
-        let cases = [
-            // An approval for this call's tool: the call waits for the user, nothing ran.
-            (json!([approval.clone()]), "waiting_for_approval"),
-            // Only approvals for another tool, a plan without a tool, or a hand-back for this one.
-            (
-                json!([
-                    {"id": "approval-4", "kind": "approval", "summary": "Allow example.org", "tool": "read_page"},
-                    {"id": "plan-1", "kind": "approval", "summary": "Approve the plan"},
-                    {"id": "hand-back-1", "kind": "hand_back", "summary": "Pay", "tool": "computer"},
-                ]),
-                "outcome_unknown",
-            ),
-            // Nothing waits.
-            (json!([]), "outcome_unknown"),
-        ];
-        for (items, code) in cases {
-            let (mut browser, _, mut queued) = connected();
-            let now = Instant::now();
-            assert!(browser.call(request(11, "computer"), now).is_none());
-            sent(&mut queued);
-            assert!(browser.receive(1, &pending(items), now).is_empty());
-            let answers = browser.expire(now + CALL_TIMEOUT);
-            assert_eq!(answers.len(), 1);
-            assert_eq!(answers[0].0, json!(11));
-            let error = answers[0].1.clone().unwrap_err();
-            assert_eq!(error.code, TOOL_FAILED);
-            assert_eq!(error.data, Some(json!({"code": code})));
-            if code == "waiting_for_approval" {
-                for part in [
-                    "approve \"Allow the Agent on github.com (computer)\"",
-                    "side panel",
-                    "Tell the user in one sentence what to approve",
-                    "subscribed to this Tick (subscribe with TickManage first if this Chat is not)",
-                    "shows it allowed, call computer again",
-                    "shows it denied, stop. The user can open https://tickloop.ai/#tickloop-approve=s/approval-3 to approve it; give them this link",
-                ] {
-                    assert!(error.message.contains(part), "{}", error.message);
-                }
-            }
-            assert_eq!(browser.next_deadline(), None);
-        }
-    }
-
-    #[test]
     fn calls_in_flight_fail_when_the_host_goes_away_and_nothing_is_resent() {
         let (mut browser, catalog, mut queued) = connected();
         browser.call(request(10, "read_page"), Instant::now());
@@ -1550,12 +1458,13 @@ mod tests {
         let (mut browser, _, mut queued) = connected();
         browser.receive(
             1,
-            br#"{"type":"update","state":{"tabs":[{"id":5,"title":"Cart","url":"https://shop.example/cart","active":true}],"pending":[{"id":"a1","kind":"approval","summary":"Allow shop.example","domain":"shop.example"}],"last_event":"The user opened the cart"}}"#,
+            br#"{"type":"update","state":{"tabs":[{"id":5,"title":"Cart","url":"https://shop.example/cart","active":true}],"pending":[{"id":"s1","kind":"user_step","summary":"Pay the order","domain":"shop.example","tab_id":5}],"last_event":"The user opened the cart"}}"#,
             Instant::now(),
         );
         let data = browser.data();
         assert_eq!(data["tabs"][0]["id"], 5);
-        assert_eq!(data["pending"][0]["kind"], "approval");
+        assert_eq!(data["pending"][0]["kind"], "user_step");
+        assert_eq!(data["pending"][0]["tab_id"], 5);
         assert_eq!(data["last_event"], "The user opened the cart");
         assert!(browser.stop());
         assert_eq!(sent(&mut queued), [json!({"type": "stop"})]);
