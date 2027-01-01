@@ -5,7 +5,7 @@
 //! file the process was started from.
 
 use std::{
-    ffi::CString,
+    ffi::{CStr, CString},
     fs::{File, OpenOptions},
     io,
     os::{
@@ -130,15 +130,31 @@ fn open_private(directory: &Path) -> io::Result<File> {
 }
 
 /// Opens the empty file `name` in the directory `folder`, creating it when there is none, without
-/// following a link.
+/// following a link. Programs that start at once do this together, and on macOS `openat` with
+/// `O_CREAT` alone fails with `ENOENT` for those that lose the race to create the file. So it is
+/// created with `O_EXCL`, which says so when another program was first, and then opened.
 fn create_in(folder: &File, name: &str) -> io::Result<File> {
     let name = CString::new(name)?;
+    loop {
+        match open_in(folder, &name, libc::O_CREAT | libc::O_EXCL) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+            created => return created,
+        }
+        match open_in(folder, &name, 0) {
+            // Removed since, by a program that found nobody holding it.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            opened => return opened,
+        }
+    }
+}
+
+fn open_in(folder: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
     let mode: libc::c_uint = 0o600;
     let descriptor = unsafe {
         libc::openat(
             folder.as_raw_fd(),
             name.as_ptr(),
-            libc::O_RDWR | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            libc::O_RDWR | libc::O_NOFOLLOW | libc::O_CLOEXEC | flags,
             mode,
         )
     };
@@ -306,7 +322,7 @@ mod tests {
 
         let entry = Entry::register(&directory).unwrap();
         let name = executable_of(std::process::id()).unwrap().entry_name();
-        assert_eq!(entries(&directory), [name.clone()]);
+        assert_eq!(entries(&directory), std::slice::from_ref(&name));
         let mode = std::fs::metadata(directory.join(&name)).unwrap().mode();
         assert_eq!(mode & 0o777, 0o600);
         assert!(is_known(&directory, &stream).unwrap());
@@ -330,6 +346,32 @@ mod tests {
         let _entry = Entry::register(&directory).unwrap();
         assert!(!left.exists());
         assert!(other.exists());
+    }
+
+    #[test]
+    fn programs_that_start_at_once_all_enter() {
+        const PROGRAMS: usize = 8;
+        for _ in 0..50 {
+            let (_root, directory) = private_directory();
+            let barrier = std::sync::Barrier::new(PROGRAMS);
+            let entered = std::thread::scope(|scope| {
+                let programs: Vec<_> = (0..PROGRAMS)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            barrier.wait();
+                            Entry::register(&directory)
+                        })
+                    })
+                    .collect();
+                programs
+                    .into_iter()
+                    .map(|program| program.join().unwrap())
+                    .collect::<io::Result<Vec<_>>>()
+            })
+            .unwrap();
+            assert_eq!(entered.len(), PROGRAMS);
+            assert_eq!(entries(&directory).len(), 1);
+        }
     }
 
     #[test]

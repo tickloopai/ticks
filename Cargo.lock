@@ -3780,6 +3780,7 @@ dependencies = [
  "tickloop-tick-sdk",
  "tickloop-ui",
  "tokio",
+ "vt100",
 ]
 
 [[package]]

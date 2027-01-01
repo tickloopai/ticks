@@ -18,6 +18,9 @@ use serde_json::{Value, json};
 use crate::support::{Extension, UTF8_LOCALE};
 
 const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
+/// The size of the card's terminal.
+const ROWS: u16 = 6;
+const COLUMNS: u16 = 30;
 
 /// `tick-browser browser` as its host launches it for the instance `instance`, in the directory
 /// `<home>/<title>`: a Tick Instance with the protocol on stdin/stdout and its view on the
@@ -32,8 +35,8 @@ fn hosted_browser(
     std::fs::create_dir_all(&directory).unwrap();
     let (mut master, mut slave) = (0, 0);
     let mut size = libc::winsize {
-        ws_row: 6,
-        ws_col: 30,
+        ws_row: ROWS,
+        ws_col: COLUMNS,
         ws_xpixel: 0,
         ws_ypixel: 0,
     };
@@ -128,19 +131,43 @@ fn describe(child: &mut Child, frames: &mpsc::Receiver<Value>, id: u64) -> Value
     frame_where(frames, |frame| frame["id"] == id)["result"].clone()
 }
 
-/// Waits until the terminal has shown `text`.
-fn wait_for_screen(screen: &Mutex<Vec<u8>>, text: &str) {
+/// Waits until what was written to the terminal `has` what a test looks for.
+fn wait_for(written: &Mutex<Vec<u8>>, wanted: &str, has: impl Fn(&[u8]) -> bool) {
     let deadline = Instant::now() + FRAME_TIMEOUT;
     while Instant::now() < deadline {
-        if String::from_utf8_lossy(&screen.lock().unwrap()).contains(text) {
+        if has(&written.lock().unwrap()) {
             return;
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+    let written = written.lock().unwrap();
     panic!(
-        "the screen never showed {text:?}: {:?}",
-        String::from_utf8_lossy(&screen.lock().unwrap())
+        "the terminal never had {wanted:?}. Its screen:\n{}\nWritten to it: {:?}",
+        terminal(&written).screen().contents(),
+        String::from_utf8_lossy(&written)
     );
+}
+
+/// Waits until the Tick has written the control sequence `sequence`.
+fn wait_for_sequence(written: &Mutex<Vec<u8>>, sequence: &str) {
+    wait_for(written, sequence, |written| {
+        String::from_utf8_lossy(written).contains(sequence)
+    });
+}
+
+/// Waits until the terminal's screen shows `text`. Only the cells that changed are written, so the
+/// text need not be in one piece in what was written.
+fn wait_for_screen(written: &Mutex<Vec<u8>>, text: &str) {
+    wait_for(written, text, |written| {
+        terminal(written).screen().contents().contains(text)
+    });
+}
+
+/// The terminal of [`hosted_browser`] once `written` was written to it.
+fn terminal(written: &[u8]) -> vt100::Parser {
+    let mut terminal = vt100::Parser::new(ROWS, COLUMNS, 0);
+    terminal.process(written);
+    terminal
 }
 
 fn wait_for_exit(child: &mut Child) {
@@ -258,12 +285,12 @@ fn a_hosted_browser_waits_for_the_browser_then_relays_through_the_native_host_an
     assert!(!sockets.join("tick.sock").exists());
     wait_for_screen(&screen, "Waiting for the browser");
     // The card tells the host how many rows its content needs.
-    wait_for_screen(&screen, "\x1b]7777;tickloop;rows=");
+    wait_for_sequence(&screen, "\x1b]7777;tickloop;rows=");
     // The keys that move between cards are handed on to the host.
-    wait_for_screen(&screen, "\x1b]7777;tickloop;bubble=on\x07");
+    wait_for_sequence(&screen, "\x1b]7777;tickloop;bubble=on\x07");
     tty.write_all(b"\x1b[A\t").unwrap();
-    wait_for_screen(&screen, "\x1b]7777;tickloop;key=up\x07");
-    wait_for_screen(&screen, "\x1b]7777;tickloop;key=tab\x07");
+    wait_for_sequence(&screen, "\x1b]7777;tickloop;key=up\x07");
+    wait_for_sequence(&screen, "\x1b]7777;tickloop;key=tab\x07");
 
     // The browser opens: its native host serves, and the Tick opens its session there.
     let mut extension = named_browser(home.path(), &sockets, "b1", "Work");
@@ -545,10 +572,13 @@ fn the_chats_title_reaches_the_browser_and_the_card_names_the_session_as_the_bro
     });
     assert_eq!(named["params"]["data"]["label"], "Fix the login redirect");
     assert_eq!(named["params"]["data"]["group_color"], "green");
-    // The terminal gets only the cells that changed, so the name arrives in pieces; the dot
-    // takes the group's color.
-    wait_for_screen(&screen, "\x1b[38;5;2;49m●");
-    wait_for_screen(&screen, "redirect ─");
+    wait_for_screen(&screen, "┌ ● Fix the login redirect ─");
+    // The dot takes the group's color.
+    wait_for(&screen, "a green dot", |written| {
+        let terminal = terminal(written);
+        let dot = terminal.screen().cell(0, 2).unwrap();
+        dot.contents() == "●" && dot.fgcolor() == vt100::Color::Idx(2)
+    });
 
     stop(&mut child);
     assert!(extension.disconnect().success());
@@ -614,7 +644,14 @@ fn a_host_that_was_running_before_an_update_deleted_its_program_still_works_with
     let package = home.path().join("package");
     std::fs::create_dir(&package).unwrap();
     let program = package.join("tick-browser");
-    std::fs::copy(env!("CARGO_BIN_EXE_tick-browser"), &program).unwrap();
+    // Copied by another process: a program this one still had open for writing could not be run, and
+    // a child another test starts meanwhile would keep it open.
+    let copied = Command::new("cp")
+        .arg(env!("CARGO_BIN_EXE_tick-browser"))
+        .arg(&program)
+        .status()
+        .unwrap();
+    assert!(copied.success());
     let mut extension = Extension::start_program(&program, home.path(), &sockets);
     extension.send(&hello());
     extension.receive_welcome();

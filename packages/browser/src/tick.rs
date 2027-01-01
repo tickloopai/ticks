@@ -2173,7 +2173,7 @@ mod tests {
         browser.chat(waits(true));
         browser.chat(waits(true));
         let told = json!({"type": "waiting", "where": "Tickloop Code"});
-        assert_eq!(sent(&mut queued), [told.clone()]);
+        assert_eq!(sent(&mut queued), std::slice::from_ref(&told));
         // The user's turn is no work of the Agent's.
         assert_eq!(browser.mark(4, now), None);
 

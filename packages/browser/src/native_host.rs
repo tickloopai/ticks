@@ -761,13 +761,13 @@ mod tests {
         first
             .send(json!({"type": "call", "id": 1, "tool": "read_page", "args": {"tab_id": 4}, "timeout_ms": 54980, "deadline_ms": 1_762_700_055_000_u64}))
             .await;
-        second
-            .send(json!({"type": "call", "id": 1, "tool": "read_page", "args": {"tab_id": 9}}))
-            .await;
         assert_eq!(
             extension.receive().await,
             json!({"type": "call", "session": "hosted:a", "id": 1, "tool": "read_page", "args": {"tab_id": 4}, "timeout_ms": 54980, "deadline_ms": 1_762_700_055_000_u64})
         );
+        second
+            .send(json!({"type": "call", "id": 1, "tool": "read_page", "args": {"tab_id": 9}}))
+            .await;
         assert_eq!(
             extension.receive().await,
             json!({"type": "call", "session": "hosted:b", "id": 1, "tool": "read_page", "args": {"tab_id": 9}})
