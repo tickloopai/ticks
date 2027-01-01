@@ -297,10 +297,11 @@ fn draw(
             lines.paragraph(&waiting_text(browser, zh), styles.muted_text);
         }
         Connection::Connecting => lines.line(
-            if zh {
-                "正在浏览器里打开本会话…"
-            } else {
-                "Opening this session in the browser…"
+            match (browser.is_opening_session(), zh) {
+                (true, true) => "正在浏览器里打开本会话…",
+                (true, false) => "Opening this session in the browser…",
+                (false, true) => "正在等浏览器确认身份…",
+                (false, false) => "Waiting for browser ID…",
             },
             styles.muted_text,
         ),
@@ -1363,6 +1364,18 @@ mod tests {
         const LIST: u64 = 100;
         browser.link_list(LIST, mpsc::unbounded_channel().0);
         browser.receive(LIST, &serde_json::to_vec(list).unwrap(), Instant::now());
+    }
+
+    #[test]
+    fn a_silent_host_is_still_identifying_its_browser() {
+        let mut browser = browser();
+        let (outbound, _queued) = mpsc::unbounded_channel();
+        browser.link(Way::Local(1), 1, outbound);
+        check(
+            &screen(&browser, 30, 6, true),
+            30,
+            &["Waiting for browser ID"],
+        );
     }
 
     #[test]

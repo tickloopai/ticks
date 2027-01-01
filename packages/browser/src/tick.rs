@@ -257,6 +257,7 @@ struct Link {
     outbound: mpsc::UnboundedSender<Vec<u8>>,
     /// Who the browser is, once its host said so.
     browser: Option<BrowserInfo>,
+    handshake_deadline: Option<Instant>,
 }
 
 /// The browser the Tick uses.
@@ -350,6 +351,7 @@ pub struct Browser {
     refusals: BTreeMap<Way, String>,
     /// Until when a browser that refused, was refused or went is left alone.
     held_off: BTreeMap<Way, Instant>,
+    handshake_pause: BTreeMap<Way, Duration>,
     /// When to look at the sockets again.
     look_at: Instant,
     in_use: Option<InUse>,
@@ -390,6 +392,7 @@ impl Browser {
             compared_account: None,
             refusals: BTreeMap::new(),
             held_off: BTreeMap::new(),
+            handshake_pause: BTreeMap::new(),
             look_at: now,
             in_use: None,
             found_at: None,
@@ -458,6 +461,10 @@ impl Browser {
                 None => Connection::Waiting,
             },
         }
+    }
+
+    pub fn is_opening_session(&self) -> bool {
+        matches!(self.stage(), Some(Stage::Opening))
     }
 
     pub fn is_connected(&self) -> bool {
@@ -782,6 +789,7 @@ impl Browser {
                 generation,
                 outbound,
                 browser: None,
+                handshake_deadline: Some(Instant::now() + OPEN_TIMEOUT),
             },
         );
         if let Way::Remote(id) = &way {
@@ -834,6 +842,14 @@ impl Browser {
 
     /// Other browsers on other computers are connected now, or none.
     fn list_changed(&mut self, now: Instant) -> Vec<Answer> {
+        self.handshake_pause.retain(|way, _| match way {
+            Way::Local(_) => true,
+            Way::Remote(id) => self
+                .remote
+                .browsers()
+                .iter()
+                .any(|browser| browser.id == *id),
+        });
         self.relabel();
         self.resume(now);
         self.settle(now);
@@ -969,24 +985,22 @@ impl Browser {
             // It has no connection before it is used.
             self.look_at = now;
         }
-        self.ask_for_session();
+        self.ask_for_session(now);
     }
 
     /// Asks the browser in use for the session, once on each connection, when its host said who it
     /// is.
-    fn ask_for_session(&mut self) {
+    fn ask_for_session(&mut self, now: Instant) {
         let Some(InUse { way, stage, .. }) = &mut self.in_use else {
             return;
         };
-        if !matches!(stage, Stage::Identifying)
-            || self
-                .links
-                .get(way)
-                .and_then(|link| link.browser.as_ref())
-                .is_none()
-        {
+        let Some(link) = self.links.get_mut(way) else {
+            return;
+        };
+        if !matches!(stage, Stage::Identifying) || link.browser.is_none() {
             return;
         }
+        link.handshake_deadline = Some(now + OPEN_TIMEOUT);
         *stage = Stage::Opening;
         let transfers = way.is_remote();
         let session = &self.setup.session;
@@ -1087,6 +1101,9 @@ impl Browser {
             in_use.identity.learn(&identity);
         }
         if let Some(link) = self.links.get_mut(way) {
+            if is_first {
+                link.handshake_deadline = None;
+            }
             link.browser = Some(browser);
         }
         self.refusals.remove(way);
@@ -1099,7 +1116,7 @@ impl Browser {
             }
         }
         self.relabel();
-        self.ask_for_session();
+        self.ask_for_session(now);
         self.resume(now);
         self.settle(now);
         Vec::new()
@@ -1116,6 +1133,10 @@ impl Browser {
             .serve(&in_use.identity, hello.catalog, hello.guidance);
         if let Err(error) = served {
             return self.refuse(way, format!("the extension's catalog: {error}"), now);
+        }
+        self.handshake_pause.remove(way);
+        if let Some(link) = self.links.get_mut(way) {
+            link.handshake_deadline = None;
         }
         let was_open = self.is_connected();
         if let Some(in_use) = &mut self.in_use {
@@ -1532,6 +1553,11 @@ impl Browser {
             .chain(self.choosing.as_ref().map(|choosing| choosing.deadline))
             .chain(self.showing.as_ref().map(|showing| showing.until))
             .chain(self.listings.iter().map(|listing| listing.deadline))
+            .chain(
+                self.links
+                    .values()
+                    .filter_map(|link| link.handshake_deadline),
+            )
             .chain(long_wait)
             .chain(long_lost)
             .chain(settled)
@@ -1559,12 +1585,16 @@ impl Browser {
         {
             *is_long = true;
         }
-        self.resume(now);
-        self.settle(now);
-        let listed = self.answer_listings(now);
+        let silent: Vec<_> = self
+            .links
+            .iter()
+            .filter(|(_, link)| link.handshake_deadline.is_some_and(|due| due <= now))
+            .map(|(way, _)| way.clone())
+            .collect();
+        let has_timed_out = self.used_way().is_some_and(|way| silent.contains(way));
         let chosen = self
             .choosing
-            .take_if(|choosing| choosing.deadline <= now)
+            .take_if(|choosing| has_timed_out || choosing.deadline <= now)
             .map(|choosing| {
                 let message = format!(
                     "the browser did not open the session within {} seconds; the Tick goes on trying",
@@ -1576,6 +1606,21 @@ impl Browser {
                         .with_data(json!({"code": "timed_out"}))),
                 )
             });
+        for way in silent {
+            let pause = self
+                .handshake_pause
+                .entry(way.clone())
+                .or_insert(remote::FIRST_PAUSE);
+            let delay = *pause;
+            *pause = (delay * 2).min(remote::LONGEST_PAUSE);
+            if !way.is_remote() {
+                self.held_off.insert(way.clone(), now + delay);
+            }
+            self.gone(&way, delay, now);
+        }
+        self.resume(now);
+        self.settle(now);
+        let listed = self.answer_listings(now);
         // A stop ends every call of the session, so it is for one that runs alone.
         if self.calls.len() == 1
             && let Some(call) = self.calls.values_mut().next()
@@ -2895,6 +2940,75 @@ mod tests {
     }
 
     #[test]
+    fn silent_hosts_release_other_browsers_and_retry_with_a_growing_pause() {
+        let (mut browser, _) = browser();
+        let (outbound, _silent) = mpsc::unbounded_channel();
+        browser.link(Way::Local(1), 1, outbound);
+        let now = Instant::now();
+        let mut work = connect(&mut browser, 2, 2, "work", now);
+        browser.expire(now + SETTLE_TIME);
+        assert!(sent(&mut work).is_empty());
+        let due = browser.next_deadline().unwrap();
+        assert!(due <= now + OPEN_TIMEOUT);
+        browser.expire(due);
+        assert!(!browser.holds(1));
+        assert_eq!(sent(&mut work), [open()]);
+        assert!(!browser.look(due).contains(&1));
+        assert!(browser.look(due + remote::FIRST_PAUSE).contains(&1));
+        let (outbound, _again) = mpsc::unbounded_channel();
+        browser.link(Way::Local(1), 3, outbound);
+        browser.receive(2, &hello(&[("read_page", false)]), due);
+        let next = browser.next_deadline().unwrap();
+        browser.expire(next);
+        assert!(!browser.holds(3));
+        assert!(!browser.look(next + remote::FIRST_PAUSE).contains(&1));
+        assert!(browser.look(next + remote::FIRST_PAUSE * 2).contains(&1));
+        assert!(browser.is_connected());
+    }
+
+    #[test]
+    fn a_silent_daemon_does_not_hold_a_choice_or_replay_a_call() {
+        let (mut browser, mut queued) = connected_afar();
+        let now = Instant::now();
+        browser.call(request(1, "computer"), now);
+        assert_eq!(sent(&mut queued).len(), 1);
+        assert_eq!(browser.unlink(1, now).len(), 1);
+        let later = now + LOOK_INTERVAL;
+        browser.look(later);
+        assert!(
+            browser
+                .look_afar(later)
+                .contains(&Target::Browser("desk".into()))
+        );
+        let (outbound, mut silent) = mpsc::unbounded_channel();
+        browser.link(Way::Remote("desk".into()), 2, outbound);
+        let due = browser.next_deadline().unwrap();
+        assert!(browser.expire(due).is_empty());
+        assert_eq!(sent(&mut silent), [json!({"type":"browser","id":"desk"})]);
+        assert!(!browser.holds(2));
+        let mut work = connect(&mut browser, 1, 3, "work", due);
+        assert!(browser.call(choose(2, "work"), due).is_none());
+        assert_eq!(sent(&mut work), [open()]);
+        browser.receive(3, &hello(&[("computer", true)]), due);
+        assert!(sent(&mut work).is_empty());
+    }
+
+    #[test]
+    fn a_silent_hello_on_an_automatic_choice_gets_a_fresh_connection() {
+        let (mut browser, _) = browser();
+        let mut first = opening(&mut browser, 1);
+        assert_eq!(sent(&mut first), [open()]);
+        let due = browser.next_deadline().unwrap();
+        browser.expire(due);
+        assert!(!browser.holds(1));
+        let retry = due + remote::FIRST_PAUSE;
+        assert!(browser.look(retry).contains(&1));
+        let mut second = connect(&mut browser, 1, 2, "work", retry);
+        browser.expire(retry + SETTLE_TIME);
+        assert_eq!(sent(&mut second), [open()]);
+    }
+
+    #[test]
     fn a_choice_whose_session_does_not_open_is_answered_with_the_reason() {
         let now = Instant::now();
         let (mut browser, _) = browser();
@@ -2912,9 +3026,14 @@ mod tests {
         );
         assert!(!browser.has_calls());
 
+        assert!(!browser.holds(1));
+        let now = now + OPEN_TIMEOUT + remote::FIRST_PAUSE;
+        assert!(browser.look(now).contains(&1));
+        let mut retry = connect(&mut browser, 1, 2, "work", now);
+        assert_eq!(sent(&mut retry), [open()]);
         assert!(browser.call(choose(2, "work"), now).is_none());
         let answers = browser.receive(
-            1,
+            2,
             br#"{"type":"refused","protocol":2,"code":"session","message":"already connected"}"#,
             now,
         );

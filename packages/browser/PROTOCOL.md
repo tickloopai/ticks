@@ -469,6 +469,10 @@ there are none.
    goes away (the browser closed, or the host stopped serving), every Tick's connection ends: the calls in flight of the
    Ticks that used it fail as below, and each of them waits for that browser.
 
+The Tick waits up to 10 seconds for the first `browser` and another 10 seconds after `open` for `hello`.
+On silence it closes that connection and retries after a second, doubling the pause up to a minute until
+a session opens. It never replays a call. The user can choose another browser meanwhile.
+
 A Tick that was refused shows the refusal and tries again every 10 seconds; a connection that works later replaces it. A
 host the Tick itself does not know is looked at every second with the other sockets, so the Tick goes on soon after that
 browser restarted.
