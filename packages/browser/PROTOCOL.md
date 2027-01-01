@@ -536,8 +536,8 @@ minute; a call of `browsers` tries at once. After `taken_over` it makes none unt
 ```
 
 The list has one browser with an `id` at a time. A copy of its profile on another computer can take its place there, also
-while the connection is open. So when the answer, or a later `browser`, names another computer than before, or none any
-more, the Tick closes the connection, which ends the session there, and waits. It does not show a label there either.
+while the connection is open. The first answer must match the chosen id and computer, including a missing name. Only a later
+`browser` may supply a missing name. On a mismatch, a change of name or its disappearance, the Tick closes the connection, which ends the session there, and waits. It does not show a label there either.
 
 The Daemon answers `browser`, or `refused` (code `not_linked`) when that browser is not connected now. From then on it is
 the browser's host: what "Tick ↔ native host" says of the messages and their order holds. The exceptions are:

@@ -1073,12 +1073,19 @@ impl Browser {
             Way::Remote(id) => self.to_name.get(id),
             Way::Local(_) => None,
         };
+        let is_first = self.links[way].browser.is_none();
         let used = self.in_use.as_ref().filter(|_| is_used);
         if used
             .map(|in_use| &in_use.identity)
             .into_iter()
             .chain(to_name.map(|listed| &listed.identity))
-            .any(|wanted| !wanted.is_still(&identity))
+            .any(|wanted| {
+                if is_first {
+                    wanted.id != identity.id || wanted.computer != identity.computer
+                } else {
+                    !wanted.is_still(&identity)
+                }
+            })
         {
             return self.gone(way, REFUSED_RETRY, now);
         }
@@ -3934,6 +3941,27 @@ mod tests {
         browser.unlink(3, now);
         let mut here = connect(&mut browser, 1, 4, "work", now);
         assert_eq!(sent(&mut here), [open()]);
+    }
+
+    #[test]
+    fn the_first_answer_must_match_even_an_unnamed_computer() {
+        let now = Instant::now();
+        let (mut browser, _) = browser();
+        let mut unnamed = desk();
+        unnamed.as_object_mut().unwrap().remove("computer");
+        hear_list(&mut browser, &list(&[unnamed]), now);
+        let choice = use_remote(1, "desk", "another computer · Chrome · desk");
+        assert!(browser.call(choice, now).is_none());
+        let (outbound, mut queued) = mpsc::unbounded_channel();
+        browser.link(Way::Remote("desk".into()), 1, outbound);
+        let mut copy = desk();
+        copy["type"] = json!("browser");
+        let answers = browser.receive(1, &encoded(&copy), now);
+        assert_eq!(code(&answers[0]), "disconnected");
+        assert_eq!(sent(&mut queued), [json!({"type":"browser","id":"desk"})]);
+        browser.receive(LIST, &list(&[desk()]), now);
+        assert!(browser.look_afar(now + LOST_WAIT).is_empty());
+        assert_eq!(browser.connection(), Connection::Lost);
     }
 
     #[test]
