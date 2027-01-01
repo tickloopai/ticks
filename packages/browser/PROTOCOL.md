@@ -488,7 +488,7 @@ catalog with a tool of the same name is refused.
 | Tool | Arguments | Does |
 | --- | --- | --- |
 | `browsers` | none | lists the connected browsers, each with its `id`, its `label`, whether it is `in_use`, and whether it was `last_chosen` |
-| `use_browser` | `browser`, an `id` | uses that browser from now on, and answers once the session is open there. Refused while a call is running |
+| `use_browser` | `browser`, an `id` | uses that browser from now on, and answers once the session is open there. Refused while a call is running or waits for the user's approval |
 | `show_browser` | `browser`, an `id`, optional | has that browser, or the one in use, show its label in its own window for a few seconds |
 
 Until the extension of the browser in use is connected, `tick/describe` offers `status` beside them, a query tool that

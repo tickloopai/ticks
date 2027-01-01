@@ -814,6 +814,14 @@ impl Browser {
             )
             .with_data(json!({"code": "busy"})));
         }
+        // The user approves a call for the browser in use, so it must not run in another one.
+        if self.awaits_approval {
+            return Err(RpcError::new(
+                TOOL_FAILED,
+                "a call for the browser in use waits for the user's approval; choose another one once it is settled",
+            )
+            .with_data(json!({"code": "busy"})));
+        }
         let browser = self.connected_browser(id)?;
         let unwritten = self
             .last
@@ -1990,6 +1998,26 @@ mod tests {
         let (_, same) = browser.call(choose(15, "home"), now).unwrap();
         assert_eq!(same.unwrap()["browser"]["id"], "home");
         assert!(sent(&mut home).is_empty());
+    }
+
+    #[test]
+    fn the_browser_is_not_changed_under_a_call_that_waits_for_approval() {
+        let (mut browser, _, _queued) = connected();
+        let now = Instant::now();
+        let mut home = connect(&mut browser, 2, 2, "home", now);
+        let waits = |awaits_approval| ChatNews {
+            title: None,
+            awaits_approval,
+        };
+        browser.chat(waits(true));
+        let refused = browser.call(choose(1, "home"), now).unwrap().1;
+        assert_eq!(refused.unwrap_err().data, Some(json!({"code": "busy"})));
+        assert!(browser.holds(1));
+        assert!(sent(&mut home).is_empty());
+
+        browser.chat(waits(false));
+        assert!(browser.call(choose(2, "home"), now).is_none());
+        assert_eq!(sent(&mut home), [open()]);
     }
 
     #[test]
