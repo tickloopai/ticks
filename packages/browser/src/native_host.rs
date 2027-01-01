@@ -346,6 +346,12 @@ impl Host {
             (Ok(Some(FromTick::Stop)), Some(session)) => {
                 self.tell_extension(&ToExtension::Stop { session: &session });
             }
+            (Ok(Some(FromTick::ShowTab { tab_id })), Some(session)) => {
+                self.tell_extension(&ToExtension::ShowTab {
+                    session: &session,
+                    tab_id,
+                });
+            }
             (Ok(Some(FromTick::ChatTitle { chat_title })), Some(session)) => {
                 self.tell_extension(&ToExtension::ChatTitle {
                     session: &session,
@@ -647,6 +653,11 @@ mod tests {
         assert_eq!(
             extension.receive().await,
             json!({"type": "stop", "session": "hosted:b"})
+        );
+        second.send(json!({"type": "show_tab", "tab_id": 9})).await;
+        assert_eq!(
+            extension.receive().await,
+            json!({"type": "show_tab", "session": "hosted:b", "tab_id": 9})
         );
 
         // Results and state go back only to their own session, without the session.

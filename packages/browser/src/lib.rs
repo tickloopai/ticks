@@ -11,6 +11,7 @@ pub mod relay;
 pub mod socket;
 pub mod tick;
 mod view;
+mod work;
 
 /// The Tick package this program comes from.
 pub const PACKAGE: &str = "browser";

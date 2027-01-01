@@ -8,15 +8,18 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::{
+    event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind},
+    execute,
+    style::Print,
+};
 use futures_util::{Stream, StreamExt};
 use ratatui::{Terminal, backend::Backend, layout::Size};
-use serde::Serialize;
 use serde_json::{Value, json};
 use tick_market::{
     config::Settings,
     runtime,
-    terminal::{TerminalSession, VisibleTerminalSession},
+    terminal::{CLICKS_ON, TerminalSession, VisibleTerminalSession},
     viewport::{CardRows, KeyBubbling},
 };
 use tick_protocol::{INVALID_PARAMS, TOOL_FAILED};
@@ -36,6 +39,7 @@ use crate::{
     relay::{self, BrowserState, FromHost, ToHost},
     socket,
     view::{self, View},
+    work::{Mark, TabWork},
 };
 
 /// How long a relayed call waits for the extension: inside the host's 60 seconds for a `tick/call`,
@@ -49,8 +53,11 @@ const INBOUND_CAPACITY: usize = 64;
 pub const RECONNECT_INTERVAL: Duration = Duration::from_secs(1);
 /// How long a refused Tick waits before it tries again, so a refusal is not repeated every second.
 pub const REFUSED_RETRY: Duration = Duration::from_secs(10);
-/// How many of the latest relayed calls the card shows.
-const RECENT_STEPS: usize = 3;
+/// How long the extension has to answer that the user asked to see a tab, with an `update`; a tab
+/// missing from one that comes later went for another reason.
+const SHOW_TAB_ANSWER: Duration = Duration::from_secs(3);
+/// How long the card shows a notice.
+const NOTICE_TIME: Duration = Duration::from_secs(5);
 /// The room a call leaves for the session the native host adds to it.
 const SESSION_ROOM: usize = 1024;
 /// How long the Tick waits for an extension before its state says the wait has run long, so an
@@ -147,32 +154,18 @@ impl Connection {
     }
 }
 
-/// The last call the Tick relayed and how it ended.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct Step {
-    /// The relayed call's id, so the step it began is the one its end updates.
-    #[serde(skip)]
-    pub call: u64,
-    pub tool: String,
-    pub status: StepStatus,
-    pub at: String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StepStatus {
-    Running,
-    Done,
-    Failed,
-    /// The extension went away or did not answer after a call that may change the browser.
-    Unknown,
+/// What the card tells the user for a moment about something they did in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Notice {
+    /// The tab they asked to see is gone.
+    TabGone,
 }
 
 /// A `tick/call` relayed to the extension and not answered yet.
 struct InFlight {
-    /// The id the call went to the extension with.
-    id: u64,
     request: Value,
+    /// The tab it works in, when it names one or the Agent had a current one.
+    tab: Option<i64>,
     tool: String,
     mutates: bool,
     deadline: Instant,
@@ -194,8 +187,12 @@ pub struct Browser {
     state: BrowserState,
     calls: HashMap<u64, InFlight>,
     next_call: u64,
-    /// The latest relayed calls, newest first, at most `RECENT_STEPS`.
-    steps: std::collections::VecDeque<Step>,
+    /// The tabs the calls work in, for the card to mark.
+    work: TabWork,
+    /// The tab the user asked to see, until when its answer is awaited.
+    showing: Option<(i64, Instant)>,
+    /// What the card tells the user, and until when.
+    notice: Option<(Notice, Instant)>,
     /// When to connect to the native host again, while not connected.
     retry_at: Option<Instant>,
     /// Since when no extension has served the Tick, from the start or from the last one going
@@ -218,7 +215,9 @@ impl Browser {
             state: BrowserState::default(),
             calls: HashMap::new(),
             next_call: 1,
-            steps: std::collections::VecDeque::new(),
+            work: TabWork::default(),
+            showing: None,
+            notice: None,
             retry_at: Some(now),
             waiting_since: Some(now),
             long_wait: false,
@@ -252,13 +251,29 @@ impl Browser {
         &self.state
     }
 
-    pub fn last_step(&self) -> Option<&Step> {
-        self.steps.front()
+    /// How the card marks the row of `tab` at `now`, while the Agent works in it.
+    pub fn mark(&self, tab: i64, now: Instant) -> Option<Mark> {
+        self.work.mark(tab, now)
     }
 
-    /// The latest relayed calls, newest first.
-    pub fn recent_steps(&self) -> impl Iterator<Item = &Step> {
-        self.steps.iter()
+    /// What the card tells the user at `now`.
+    pub fn notice(&self, now: Instant) -> Option<Notice> {
+        self.notice
+            .filter(|(_, until)| now < *until)
+            .map(|(notice, _)| notice)
+    }
+
+    /// When what the card shows changes next after `now` by the time alone.
+    pub fn next_redraw(&self, now: Instant) -> Option<Instant> {
+        let notice_ends = self
+            .notice
+            .map(|(_, until)| until)
+            .filter(|&until| until > now);
+        self.work
+            .next_change(now)
+            .into_iter()
+            .chain(notice_ends)
+            .min()
     }
 
     pub fn setup(&self) -> &Setup {
@@ -328,6 +343,7 @@ impl Browser {
             self.connection = Connection::Waiting;
         }
         self.state = BrowserState::default();
+        self.work.clear();
         let calls: Vec<_> = self.calls.drain().map(|(_, call)| call).collect();
         calls
             .into_iter()
@@ -356,6 +372,14 @@ impl Browser {
                 Vec::new()
             }
             Ok(Some(FromHost::Update(state))) => {
+                if let Some((tab, until)) = self.showing
+                    && !state.tabs.iter().any(|open| open.id == tab)
+                {
+                    self.showing = None;
+                    if now <= until {
+                        self.notice = Some((Notice::TabGone, now + NOTICE_TIME));
+                    }
+                }
                 self.state = state.bounded();
                 Vec::new()
             }
@@ -376,15 +400,9 @@ impl Browser {
                         None => failure,
                     })
                 };
-                self.step(
-                    call.id,
-                    &call.tool,
-                    if answer.is_ok() {
-                        StepStatus::Done
-                    } else {
-                        StepStatus::Failed
-                    },
-                );
+                if let Some(tab) = call.tab {
+                    self.work.end(tab, now);
+                }
                 vec![(call.request, answer)]
             }
             Ok(Some(FromHost::Refused { message, .. })) => self.refuse(message, now),
@@ -441,12 +459,19 @@ impl Browser {
             ));
         }
         self.next_call += 1;
-        self.step(id, &tool.name, StepStatus::Running);
+        let tab = request
+            .args
+            .get("tab_id")
+            .and_then(Value::as_i64)
+            .or_else(|| self.state.active_tab().map(|tab| tab.id));
+        if let Some(tab) = tab {
+            self.work.begin(tab, now);
+        }
         self.calls.insert(
             id,
             InFlight {
-                id,
                 request: request.id,
+                tab,
                 tool: tool.name,
                 mutates: tool.mutates,
                 deadline: now + CALL_TIMEOUT,
@@ -487,6 +512,9 @@ impl Browser {
             .into_iter()
             .filter_map(|id| self.calls.remove(&id))
             .collect();
+        for tab in calls.iter().filter_map(|call| call.tab) {
+            self.work.end(tab, now);
+        }
         calls
             .into_iter()
             .map(|call| match self.approval_for(&call.tool) {
@@ -509,7 +537,7 @@ impl Browser {
     /// The answer to a call that ran out of time while an approval for its tool waited for the
     /// user: it has not run, and goes on only once the user approves. The approval's link, when it
     /// has one, is for the Agent to give the user.
-    fn awaiting(&mut self, call: InFlight, approval: &str, link: Option<&str>) -> Answer {
+    fn awaiting(&self, call: InFlight, approval: &str, link: Option<&str>) -> Answer {
         let mut message = format!(
             "Waiting for the user to approve \"{approval}\" in the browser's side panel before {tool} can go on. Tell the user in one sentence what to approve there and end your turn, subscribed to this Tick (subscribe with TickManage first if this Chat is not); when a state update shows it allowed, call {tool} again, and when it shows it denied, stop",
             tool = call.tool
@@ -519,7 +547,6 @@ impl Browser {
                 ". The user can open {link} to approve it; give them this link"
             ));
         }
-        self.step(call.id, &call.tool, StepStatus::Failed);
         (
             call.request,
             Err(RpcError::new(TOOL_FAILED, message)
@@ -529,11 +556,27 @@ impl Browser {
 
     /// Asks the extension to stop what it is doing for this session; false when none is connected.
     pub fn stop(&mut self) -> bool {
-        matches!(self.connection, Connection::Connected { .. }) && self.send(&ToHost::Stop)
+        let sent =
+            matches!(self.connection, Connection::Connected { .. }) && self.send(&ToHost::Stop);
+        if sent {
+            self.work.clear();
+        }
+        sent
+    }
+
+    /// The user asked at `now` to see `tab` in the browser. The tab the Agent works in stays the
+    /// same; the extension answers with an `update`, which no longer has a tab that is gone.
+    pub fn show_tab(&mut self, tab: i64, now: Instant) {
+        self.notice = None;
+        if matches!(self.connection, Connection::Connected { .. })
+            && self.send(&ToHost::ShowTab { tab_id: tab })
+        {
+            self.showing = Some((tab, now + SHOW_TAB_ANSWER));
+        }
     }
 
     /// The Tick's state: the connection, and once the extension is connected its version, its tabs
-    /// and what waits for the user; the last relayed call throughout.
+    /// and what waits for the user.
     pub fn data(&self) -> Value {
         let mut data = json!({"connection": self.connection.name()});
         match &self.connection {
@@ -567,9 +610,6 @@ impl Browser {
         {
             data["install_url"] = json!(url);
         }
-        if let Some(step) = self.last_step() {
-            data["last_step"] = json!(step);
-        }
         data
     }
 
@@ -595,6 +635,7 @@ impl Browser {
         self.catalog.withdraw();
         self.connection = Connection::Refused { message };
         self.state = BrowserState::default();
+        self.work.clear();
         let calls: Vec<_> = self.calls.drain().map(|(_, call)| call).collect();
         calls
             .into_iter()
@@ -611,35 +652,16 @@ impl Browser {
             .is_some_and(|link| link.outbound.send(frame).is_ok())
     }
 
-    /// Records how the call `call` stands: a call already among the recent steps is updated where it
-    /// is, a new one goes first.
-    fn step(&mut self, call: u64, tool: &str, status: StepStatus) {
-        let step = Step {
-            call,
-            tool: relay::shorten(tool, relay::MAX_TOOL_CHARS),
-            status,
-            at: tick_protocol::now_rfc3339(),
-        };
-        match self.steps.iter_mut().find(|recent| recent.call == call) {
-            Some(recent) => *recent = step,
-            None => {
-                self.steps.push_front(step);
-                self.steps.truncate(RECENT_STEPS);
-            }
-        }
-    }
-
     /// The answer to a relayed call the extension never answered: one that may have changed the
     /// browser has an unknown outcome and must not be repeated blindly.
-    fn unanswered(&mut self, call: InFlight, how: &str, code: &str) -> Answer {
-        let (message, code, status) = if call.mutates {
+    fn unanswered(&self, call: InFlight, how: &str, code: &str) -> Answer {
+        let (message, code) = if call.mutates {
             (
                 format!(
                     "the browser extension {how} after {} was sent; whether it took effect is unknown. Read the page before deciding whether to try again, and do not repeat it blindly",
                     call.tool
                 ),
                 "outcome_unknown",
-                StepStatus::Unknown,
             )
         } else {
             (
@@ -648,10 +670,8 @@ impl Browser {
                     call.tool
                 ),
                 code,
-                StepStatus::Failed,
             )
         };
-        self.step(call.id, &call.tool, status);
         (
             call.request,
             Err(RpcError::new(TOOL_FAILED, message).with_data(json!({"code": code}))),
@@ -735,6 +755,7 @@ pub async fn run(settings: &Settings, size: Option<Size>, socket_directory: Path
     );
     let result = if updates.is_native() {
         let mut session = VisibleTerminalSession::enter(size)?;
+        execute!(session.terminal.backend_mut(), Print(CLICKS_ON))?;
         let input = tick_market::terminal::visible_input_events()?;
         run_live(
             browser,
@@ -747,6 +768,7 @@ pub async fn run(settings: &Settings, size: Option<Size>, socket_directory: Path
         .await
     } else {
         let mut session = TerminalSession::enter_with_size(size)?;
+        execute!(session.terminal.backend_mut(), Print(CLICKS_ON))?;
         let input = tick_market::terminal::input_events()?;
         run_live(
             browser,
@@ -783,6 +805,7 @@ async fn run_live<
     let mut frames = tokio::time::interval(FRAME_INTERVAL);
     frames.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut dirty = true;
+    let mut redraw_at = None;
     publish(updates, &browser)?;
     loop {
         let deadline = browser.next_deadline();
@@ -846,9 +869,11 @@ async fn run_live<
                 if requests_closed && !browser.has_calls() { break; }
             }
             _ = frames.tick() => {
-                if dirty {
-                    view::render(terminal, &browser, &mut view, settings)?;
+                let now = Instant::now();
+                if dirty || redraw_at.is_some_and(|at| at <= now) {
+                    view::render(terminal, &browser, &mut view, settings, now)?;
                     dirty = false;
+                    redraw_at = browser.next_redraw(now);
                 }
             }
             event = input.next() => {
@@ -865,11 +890,18 @@ async fn run_live<
                         terminal.clear().map_err(|error| Error::usage(error.to_string()))?;
                     }
                     Some(Ok(Event::Key(key))) if key.kind != KeyEventKind::Release => {
-                        if let Some(name) = press(&mut view, &mut browser, &key) {
+                        if let Some(name) = press(&mut view, &mut browser, &key, Instant::now()) {
                             terminal
                                 .backend_mut()
                                 .bubble(name)
                                 .map_err(|error| Error::usage(error.to_string()))?;
+                        }
+                    }
+                    Some(Ok(Event::Mouse(mouse)))
+                        if mouse.kind == MouseEventKind::Down(MouseButton::Left) =>
+                    {
+                        if let Some(tab) = view.tab_at(mouse.row) {
+                            browser.show_tab(tab, Instant::now());
                         }
                     }
                     Some(Ok(_)) => (),
@@ -889,7 +921,7 @@ async fn run_live<
         publish(updates, &browser)?;
     }
     if dirty {
-        view::render(terminal, &browser, &mut view, settings)?;
+        view::render(terminal, &browser, &mut view, settings, Instant::now())?;
     }
     Ok(())
 }
@@ -938,11 +970,17 @@ fn press(
     view: &mut View,
     browser: &mut Browser,
     key: &crossterm::event::KeyEvent,
+    now: Instant,
 ) -> Option<&'static str> {
     match key.code {
         KeyCode::Char('?') => view.help = !view.help,
         KeyCode::Backspace if view.help => view.help = false,
         KeyCode::Char('s') if !view.help => view.stopped = browser.stop(),
+        KeyCode::Char(digit @ '1'..='9') => {
+            if let Some(tab) = view.nth_tab(digit as usize - '1' as usize) {
+                browser.show_tab(tab, now);
+            }
+        }
         // The Tick uses none of the keys that move between cards.
         _ => return bubbled_key_name(key),
     }
@@ -1218,7 +1256,6 @@ mod tests {
                 json!({"type": "call", "id": 2, "tool": "computer", "args": {"tab_id": 4}, "timeout_ms": 55000}),
             ]
         );
-        assert_eq!(browser.last_step().unwrap().status, StepStatus::Running);
 
         let answers = browser.receive(
             1,
@@ -1230,7 +1267,6 @@ mod tests {
         assert_eq!(error.code, TOOL_FAILED);
         assert_eq!(error.message, "The user denied this.");
         assert_eq!(error.data, Some(json!({"code": "denied"})));
-        assert_eq!(browser.last_step().unwrap().status, StepStatus::Failed);
 
         let answers = browser.receive(
             1,
@@ -1238,21 +1274,7 @@ mod tests {
             now,
         );
         assert_eq!(answers, [(json!(10), Ok(json!("- main")))]);
-        // Each call's step is updated where it is, the latest call first.
-        let steps: Vec<_> = browser
-            .recent_steps()
-            .map(|step| (step.tool.as_str(), step.status))
-            .collect();
-        assert_eq!(
-            steps,
-            [
-                ("computer", StepStatus::Failed),
-                ("read_page", StepStatus::Done)
-            ]
-        );
-        assert_eq!(browser.data()["last_step"]["tool"], "computer");
-        assert_eq!(browser.data()["last_step"]["status"], "failed");
-        assert!(browser.data()["last_step"].get("call").is_none());
+        assert!(browser.data().get("last_step").is_none());
         // An answer to no call in flight, or a second one, changes nothing.
         assert!(
             browser
@@ -1310,7 +1332,6 @@ mod tests {
             "{}",
             error.message
         );
-        assert_eq!(browser.last_step().unwrap().status, StepStatus::Unknown);
         assert_eq!(browser.next_deadline(), None);
         // The late result is dropped.
         assert!(
@@ -1374,7 +1395,6 @@ mod tests {
                 ] {
                     assert!(error.message.contains(part), "{}", error.message);
                 }
-                assert_eq!(browser.last_step().unwrap().status, StepStatus::Failed);
             }
             assert_eq!(browser.next_deadline(), None);
         }
@@ -1544,6 +1564,64 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_the_user_asks_to_see_is_told_to_be_gone_when_the_answer_no_longer_has_it() {
+        let (mut browser, _, mut queued) = connected();
+        let now = Instant::now();
+        browser.show_tab(4, now);
+        assert_eq!(
+            sent(&mut queued),
+            [json!({"type": "show_tab", "tab_id": 4})]
+        );
+        browser.receive(1, &update(&[home()]), now);
+        assert_eq!(browser.notice(now), None);
+
+        // The tab was closed in the meantime.
+        browser.show_tab(4, now);
+        browser.receive(1, &update(&[]), now);
+        assert_eq!(browser.notice(now), Some(Notice::TabGone));
+        assert_eq!(browser.next_redraw(now), Some(now + NOTICE_TIME));
+        assert_eq!(browser.notice(now + NOTICE_TIME), None);
+        assert_eq!(browser.data()["tabs"], json!([]));
+
+        // One that goes long after the user asked went for another reason.
+        browser.receive(1, &update(&[home()]), now);
+        browser.show_tab(4, now);
+        let later = now + SHOW_TAB_ANSWER + Duration::from_millis(1);
+        browser.receive(1, &update(&[]), later);
+        assert_eq!(browser.notice(later), None);
+
+        // Nothing is sent without a browser.
+        browser.unlink(1, now);
+        sent(&mut queued);
+        browser.show_tab(4, now);
+        assert!(sent(&mut queued).is_empty());
+    }
+
+    #[test]
+    fn a_running_call_marks_its_tab_or_the_current_one_and_a_stop_ends_the_marks() {
+        let (mut browser, _, _queued) = connected();
+        let now = Instant::now();
+        let mut elsewhere = request(10, "read_page");
+        elsewhere.args = json!({"tab_id": 9});
+        browser.call(elsewhere, now);
+        assert_eq!(browser.mark(9, now), Some(Mark::Strong));
+        assert_eq!(browser.mark(4, now), None);
+        let mut current = request(11, "computer");
+        current.args = json!({});
+        browser.call(current, now);
+        assert_eq!(browser.mark(4, now), Some(Mark::Strong));
+
+        // A call answered long ago marks nothing; one still running does.
+        browser.receive(1, br#"{"type":"result","id":1,"ok":true}"#, now);
+        let later = now + Duration::from_secs(30);
+        assert_eq!(browser.mark(9, later), None);
+        assert_eq!(browser.mark(4, later), Some(Mark::Soft));
+        assert!(browser.stop());
+        assert_eq!(browser.mark(4, later), None);
+        assert_eq!(browser.next_redraw(later), None);
+    }
+
+    #[test]
     fn what_is_not_a_message_is_ignored_and_a_malformed_one_is_refused_even_when_connected() {
         let (mut browser, catalog) = browser();
         let (outbound, mut queued) = mpsc::unbounded_channel();
@@ -1632,9 +1710,6 @@ mod tests {
         assert!(browser.call(request(1, &name), now).is_none());
         let data = browser.data();
         assert_eq!(data["tabs"].as_array().unwrap().len(), 32);
-        assert!(
-            data["last_step"]["tool"].as_str().unwrap().chars().count() <= relay::MAX_TOOL_CHARS
-        );
         assert!(fits_an_update(&data));
     }
 
@@ -1648,32 +1723,45 @@ mod tests {
             focused: false,
             stopped: false,
             told_rows: None,
+            tab_rows: vec![(1, 4), (2, 7)],
         };
+        let now = Instant::now();
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         assert_eq!(
-            press(&mut view, &mut browser, &key(KeyCode::Char('s'))),
+            press(&mut view, &mut browser, &key(KeyCode::Char('s')), now),
             None
         );
         assert!(view.stopped);
         assert_eq!(sent(&mut queued), [json!({"type": "stop"})]);
+        // A digit shows the tab listed at that place, and one past the list does nothing.
+        for digit in ['2', '3'] {
+            assert_eq!(
+                press(&mut view, &mut browser, &key(KeyCode::Char(digit)), now),
+                None
+            );
+        }
         assert_eq!(
-            press(&mut view, &mut browser, &key(KeyCode::Char('?'))),
+            sent(&mut queued),
+            [json!({"type": "show_tab", "tab_id": 7})]
+        );
+        assert_eq!(
+            press(&mut view, &mut browser, &key(KeyCode::Char('?')), now),
             None
         );
         assert!(view.help);
         // Stop is not a key of the help overlay, which Backspace closes; Esc is handed on.
         assert_eq!(
-            press(&mut view, &mut browser, &key(KeyCode::Char('s'))),
+            press(&mut view, &mut browser, &key(KeyCode::Char('s')), now),
             None
         );
         assert!(sent(&mut queued).is_empty());
         assert_eq!(
-            press(&mut view, &mut browser, &key(KeyCode::Esc)),
+            press(&mut view, &mut browser, &key(KeyCode::Esc), now),
             Some("esc")
         );
         assert!(view.help);
         assert_eq!(
-            press(&mut view, &mut browser, &key(KeyCode::Backspace)),
+            press(&mut view, &mut browser, &key(KeyCode::Backspace), now),
             None
         );
         assert!(!view.help);
@@ -1686,18 +1774,18 @@ mod tests {
             (KeyCode::Tab, "tab"),
             (KeyCode::BackTab, "backtab"),
         ] {
-            assert_eq!(press(&mut view, &mut browser, &key(code)), Some(name));
+            assert_eq!(press(&mut view, &mut browser, &key(code), now), Some(name));
         }
         assert_eq!(
-            press(&mut view, &mut browser, &key(KeyCode::Char('x'))),
+            press(&mut view, &mut browser, &key(KeyCode::Char('x')), now),
             None
         );
         assert_eq!(
-            press(&mut view, &mut browser, &key(KeyCode::Backspace)),
+            press(&mut view, &mut browser, &key(KeyCode::Backspace), now),
             None
         );
         let control_up = KeyEvent::new(KeyCode::Up, KeyModifiers::CONTROL);
-        assert_eq!(press(&mut view, &mut browser, &control_up), None);
+        assert_eq!(press(&mut view, &mut browser, &control_up, now), None);
     }
 
     #[test]

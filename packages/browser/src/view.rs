@@ -1,7 +1,7 @@
-//! The Browser Tick's card: the connection, the session's tabs, what waits for the user and the
-//! latest relayed calls, inside the same frame as every Tick's, laid out for 30 columns and 6 rows
-//! and using up to 12. The card tells the host how many rows its content needs, so it shrinks
-//! when there is little to show and grows again with the tabs.
+//! The Browser Tick's card: the connection, the session's tabs, those the Agent works in marked,
+//! and what waits for the user, inside the same frame as every Tick's, laid out for 30 columns and
+//! 6 rows and using up to 12. The card tells the host how many rows its content needs, so it
+//! shrinks when there is little to show and grows again with the tabs.
 
 use ratatui::{
     Frame, Terminal,
@@ -20,12 +20,21 @@ use tick_provider::{
     preferences::Language,
 };
 use tickloop_ui::format::{truncate, width, write_text};
+use tokio::time::Instant;
 
 use crate::{
     EXTENSION_STORE_URL, registration,
     relay::{Pending, Tab},
-    tick::{Browser, Connection, Setup, Step, StepStatus},
+    tick::{Browser, Connection, Notice, Setup},
+    work::Mark,
 };
+
+/// The row of a tab the Agent works in, in the colours Tickloop flashes a row the Agent uses on a
+/// dark background (its `UseFlashStrong` and `UseFlashSoft`). A Tick cannot learn whether the
+/// background is dark or light, so the text has a colour of its own, which reads on both.
+const WORK_STRONG: Color = Color::Rgb(70, 40, 130);
+const WORK_SOFT: Color = Color::Rgb(36, 24, 92);
+const WORK_TEXT: Color = Color::Rgb(255, 255, 255);
 
 /// What the card shows besides the browser.
 pub struct View {
@@ -37,6 +46,23 @@ pub struct View {
     pub stopped: bool,
     /// The rows the host was last told the content needs.
     pub told_rows: Option<u16>,
+    /// The tabs the card lists, from the top: each one's row of the terminal and its id.
+    pub tab_rows: Vec<(u16, i64)>,
+}
+
+impl View {
+    /// The tab listed on the terminal's row `row`.
+    pub fn tab_at(&self, row: u16) -> Option<i64> {
+        self.tab_rows
+            .iter()
+            .find(|(listed, _)| *listed == row)
+            .map(|(_, tab)| *tab)
+    }
+
+    /// The tab listed at `index` from the top, the first at 0.
+    pub fn nth_tab(&self, index: usize) -> Option<i64> {
+        self.tab_rows.get(index).map(|(_, tab)| *tab)
+    }
 }
 
 impl Default for View {
@@ -46,6 +72,7 @@ impl Default for View {
             focused: !runtime::in_instance() || tick_market::terminal::has_focus(),
             stopped: false,
             told_rows: None,
+            tab_rows: Vec::new(),
         }
     }
 }
@@ -61,6 +88,7 @@ pub fn render<B: Backend + CardRows>(
     browser: &Browser,
     view: &mut View,
     settings: &Settings,
+    now: Instant,
 ) -> Result<()> {
     // A focus report a wait dropped still reached the terminal's record of the focus.
     if runtime::in_instance() {
@@ -82,14 +110,16 @@ pub fn render<B: Backend + CardRows>(
             .map_err(|error| Error::usage(error.to_string()))?;
         view.told_rows = Some(rows);
     }
+    let mut tab_rows = Vec::new();
     terminal
-        .draw(|frame| draw(frame, browser, view, settings))
+        .draw(|frame| tab_rows = draw(frame, browser, view, settings, now))
         .map_err(|error| Error::usage(error.to_string()))?;
+    view.tab_rows = tab_rows;
     Ok(())
 }
 
 /// The rows the card's content needs on a frame `columns` wide, the frame included: what it
-/// shows with every tab, waiting item and step in view, whatever rows its terminal has now, so
+/// shows with every tab and waiting item in view, whatever rows its terminal has now, so
 /// the size the host gives never feeds back into what the card asks for.
 pub fn wanted_rows(browser: &Browser, view: &View, settings: &Settings, columns: u16) -> u16 {
     let zh = settings.language == Language::ZhCn;
@@ -134,6 +164,11 @@ fn help_keys(zh: bool) -> Vec<&'static str> {
             "s  Stop the browser's actions"
         },
         if zh {
+            "点击 / 1–9  在浏览器里显示那个标签页"
+        } else {
+            "Click / 1–9  Show that tab in the browser"
+        },
+        if zh {
             "Backspace / ?  关闭帮助"
         } else {
             "Backspace / ?  Close help"
@@ -149,7 +184,14 @@ fn help_keys(zh: bool) -> Vec<&'static str> {
     keys
 }
 
-fn draw(frame: &mut Frame<'_>, browser: &Browser, view: &View, settings: &Settings) {
+/// Draws the card as it stands at `now`, and returns the tabs it lists with their rows.
+fn draw(
+    frame: &mut Frame<'_>,
+    browser: &Browser,
+    view: &View,
+    settings: &Settings,
+    now: Instant,
+) -> Vec<(u16, i64)> {
     let area = frame.area();
     let styles = settings.styles();
     let edge = styles.panel_base().patch(styles.border);
@@ -159,7 +201,7 @@ fn draw(frame: &mut Frame<'_>, browser: &Browser, view: &View, settings: &Settin
         area,
     );
     if area.width < 3 || area.height < 3 {
-        return;
+        return Vec::new();
     }
     let inner = inner_area(area);
     let zh = settings.language == Language::ZhCn;
@@ -207,10 +249,12 @@ fn draw(frame: &mut Frame<'_>, browser: &Browser, view: &View, settings: &Settin
         }
         keys.join("  ")
     };
-    let lead = match (view.stopped, zh) {
-        (false, _) => "",
-        (true, true) => "已请求停止",
-        (true, false) => "Stop sent",
+    let lead = match (browser.notice(now), view.stopped, zh) {
+        (Some(Notice::TabGone), _, true) => "这个标签页已关闭",
+        (Some(Notice::TabGone), _, false) => "That tab is closed",
+        (None, true, true) => "已请求停止",
+        (None, true, false) => "Stop sent",
+        (None, false, _) => "",
     };
     runtime::draw_bottom_edge(
         frame,
@@ -229,13 +273,14 @@ fn draw(frame: &mut Frame<'_>, browser: &Browser, view: &View, settings: &Settin
                 .style(styles.panel_base().patch(styles.text)),
             inner,
         );
-        return;
+        return Vec::new();
     }
     let mut lines = Lines {
         frame,
         area: inner,
         row: 0,
         settings,
+        tab_rows: Vec::new(),
     };
     match browser.connection() {
         Connection::Waiting => {
@@ -250,16 +295,17 @@ fn draw(frame: &mut Frame<'_>, browser: &Browser, view: &View, settings: &Settin
             styles.muted_text,
         ),
         Connection::Refused { message } => lines.paragraph(message, styles.error),
-        Connection::Connected { .. } => connected_lines(&mut lines, browser, zh),
+        Connection::Connected { .. } => connected_lines(&mut lines, browser, zh, now),
     }
+    lines.tab_rows
 }
 
 /// What a connected card lists, by what there is: the session's tabs, the current one first and
 /// marked, each with its site; what waits for the user, an approval with the link that opens it on
-/// the row under it when the link fits whole; the latest steps. Every waiting item gets a row before
-/// the rest, then one tab, then the links, then the steps; the rows left go to the other tabs, the
-/// last of them saying how many more there are when they do not all fit.
-fn connected_lines(lines: &mut Lines<'_, '_>, browser: &Browser, zh: bool) {
+/// the row under it when the link fits whole. Every waiting item gets a row before the rest, then
+/// one tab, then the links; the rows left go to the other tabs, the last of them saying how many
+/// more there are when they do not all fit.
+fn connected_lines(lines: &mut Lines<'_, '_>, browser: &Browser, zh: bool, now: Instant) {
     let styles = lines.settings.styles();
     let state = browser.state();
     let tabs: Vec<&Tab> = state
@@ -268,7 +314,6 @@ fn connected_lines(lines: &mut Lines<'_, '_>, browser: &Browser, zh: bool) {
         .filter(|tab| tab.active)
         .chain(state.tabs.iter().filter(|tab| !tab.active))
         .collect();
-    let steps: Vec<&Step> = browser.recent_steps().collect();
     let mut left = usize::from(lines.area.height);
     let mut take = |wanted: usize| {
         let taken = wanted.min(left);
@@ -276,8 +321,8 @@ fn connected_lines(lines: &mut Lines<'_, '_>, browser: &Browser, zh: bool) {
         taken
     };
     let pending = take(state.pending.len());
-    let tab_rows = tabs.len().max(1);
-    let mut shown_tabs = take(1);
+    let wanted_tab_rows = tabs.len().max(1);
+    let mut tab_rows = take(1);
     let columns = usize::from(lines.area.width).saturating_sub(2);
     let links: Vec<Option<String>> = state
         .pending
@@ -286,15 +331,14 @@ fn connected_lines(lines: &mut Lines<'_, '_>, browser: &Browser, zh: bool) {
         .map(|item| link(item, columns, lines.settings).map(str::to_owned))
         .collect();
     let mut shown_links = take(links.iter().flatten().count());
-    let shown_steps = take(steps.len());
-    shown_tabs += take(tab_rows - shown_tabs.min(tab_rows));
-    // The last row of tabs that do not all fit counts the rest instead.
-    let more = (shown_tabs >= 2 && shown_tabs < tabs.len()).then(|| tabs.len() - shown_tabs + 1);
+    tab_rows += take(wanted_tab_rows - tab_rows);
+    let is_marked = |tab: &Tab| browser.mark(tab.id, now).is_some();
+    let (shown, more) = tabs_in_view(&tabs, tab_rows, is_marked);
     // An empty group says where pages will show, when a row is spare.
     let explain_empty = tabs.is_empty() && take(1) == 1;
 
     if tabs.is_empty() {
-        if shown_tabs > 0 {
+        if tab_rows > 0 {
             lines.line(
                 if zh {
                     "分组里还没有标签页"
@@ -315,7 +359,7 @@ fn connected_lines(lines: &mut Lines<'_, '_>, browser: &Browser, zh: bool) {
             );
         }
     }
-    for tab in tabs.iter().take(shown_tabs - usize::from(more.is_some())) {
+    for tab in shown {
         let title = if tab.title.is_empty() {
             &tab.url
         } else {
@@ -323,13 +367,14 @@ fn connected_lines(lines: &mut Lines<'_, '_>, browser: &Browser, zh: bool) {
         };
         // The frame's title names the current tab's site already, so its own title comes first.
         let text = with_site(title, host(&tab.url), columns, !tab.active, lines.settings);
-        if tab.active {
-            lines.line(&format!("▸ {text}"), styles.strong);
+        let (text, style) = if tab.active {
+            (format!("▸ {text}"), styles.strong)
         } else {
-            lines.line(&format!("  {text}"), styles.muted_text);
-        }
+            (format!("  {text}"), styles.muted_text)
+        };
+        lines.tab(tab.id, &text, style, browser.mark(tab.id, now));
     }
-    if let Some(more) = more {
+    if more > 0 {
         lines.line(
             &if zh {
                 format!("  另有 {more} 个标签页")
@@ -358,14 +403,34 @@ fn connected_lines(lines: &mut Lines<'_, '_>, browser: &Browser, zh: bool) {
             lines.line(&format!("  {link}"), styles.error);
         }
     }
-    for step in steps.iter().take(shown_steps) {
-        step_line(lines, step, zh);
+}
+
+/// The tabs of `tabs` listed in `rows` rows, and how many more the last row counts when they do not
+/// all fit. One the Agent works in that would be counted only takes the place of the last one listed
+/// that it does not work in.
+fn tabs_in_view<'a>(
+    tabs: &[&'a Tab],
+    rows: usize,
+    is_marked: impl Fn(&Tab) -> bool,
+) -> (Vec<&'a Tab>, usize) {
+    if tabs.len() <= rows {
+        return (tabs.to_vec(), 0);
     }
+    let counts_the_rest = rows >= 2;
+    let (listed, rest) = tabs.split_at(rows - usize::from(counts_the_rest));
+    let mut listed = listed.to_vec();
+    for &tab in rest.iter().filter(|tab| is_marked(tab)) {
+        if let Some(place) = listed.iter().rposition(|listed| !is_marked(listed)) {
+            listed[place] = tab;
+        }
+    }
+    let more = if counts_the_rest { rest.len() } else { 0 };
+    (listed, more)
 }
 
 /// The rows a connected card fills with everything in view, as [`connected_lines`] lays them out
 /// in a content area `width` columns wide: every waiting item and the link under it, every tab
-/// (or the line saying there is none and the one saying where pages will show), every step.
+/// (or the line saying there is none and the one saying where pages will show).
 fn connected_rows(browser: &Browser, settings: &Settings, width: u16) -> usize {
     let state = browser.state();
     let columns = usize::from(width).saturating_sub(2);
@@ -379,7 +444,7 @@ fn connected_rows(browser: &Browser, settings: &Settings, width: u16) -> usize {
     } else {
         state.tabs.len()
     };
-    state.pending.len() + links + tabs + browser.recent_steps().count()
+    state.pending.len() + links + tabs
 }
 
 /// The link that opens what `item` waits for, when it fits whole in `columns`: a link cut short
@@ -506,21 +571,6 @@ fn site(host: &str) -> &str {
     }
 }
 
-fn step_line(lines: &mut Lines<'_, '_>, step: &Step, zh: bool) {
-    let styles = lines.settings.styles();
-    let (status, style) = match (step.status, zh) {
-        (StepStatus::Running, true) => ("进行中", styles.muted_text),
-        (StepStatus::Running, false) => ("running", styles.muted_text),
-        (StepStatus::Done, true) => ("完成", styles.muted_text),
-        (StepStatus::Done, false) => ("done", styles.muted_text),
-        (StepStatus::Failed, true) => ("失败", styles.error),
-        (StepStatus::Failed, false) => ("failed", styles.error),
-        (StepStatus::Unknown, true) => ("结果未知", styles.error),
-        (StepStatus::Unknown, false) => ("outcome unknown", styles.error),
-    };
-    lines.line(&format!("› {} · {status}", step.tool), style);
-}
-
 /// What the card says while no browser is connected: what the user does, by how the registration
 /// went, and where the extension is installed; then what opening the Tick wrote in the browsers'
 /// directories.
@@ -605,6 +655,8 @@ struct Lines<'a, 'f> {
     area: Rect,
     row: u16,
     settings: &'a Settings,
+    /// The tabs written so far, with their rows of the terminal.
+    tab_rows: Vec<(u16, i64)>,
 }
 
 impl Lines<'_, '_> {
@@ -625,6 +677,26 @@ impl Lines<'_, '_> {
             base.patch(style),
         );
         self.row += 1;
+    }
+
+    /// The row of the tab `id`, its whole width marked while the Agent works in it.
+    fn tab(&mut self, id: i64, text: &str, style: Style, mark: Option<Mark>) {
+        if self.row >= self.area.height {
+            return;
+        }
+        let row = self.area.y + self.row;
+        self.line(text, style);
+        self.tab_rows.push((row, id));
+        if let Some(mark) = mark {
+            let background = match mark {
+                Mark::Strong => WORK_STRONG,
+                Mark::Soft => WORK_SOFT,
+            };
+            self.frame.buffer_mut().set_style(
+                Rect::new(self.area.x, row, self.area.width, 1),
+                Style::new().bg(background).fg(WORK_TEXT),
+            );
+        }
     }
 
     /// `text` wrapped over the rows left.
@@ -681,14 +753,34 @@ mod tests {
             focused,
             stopped: false,
             told_rows: None,
+            tab_rows: Vec::new(),
         }
+    }
+
+    /// Draws `browser`'s card now, and returns the tabs it lists with their rows.
+    fn drawn(
+        terminal: &mut Terminal<TestBackend>,
+        browser: &Browser,
+        focused: bool,
+    ) -> Vec<(u16, i64)> {
+        let mut tab_rows = Vec::new();
+        terminal
+            .draw(|frame| {
+                tab_rows = draw(
+                    frame,
+                    browser,
+                    &view(focused),
+                    &settings(focused),
+                    Instant::now(),
+                );
+            })
+            .unwrap();
+        tab_rows
     }
 
     fn screen(browser: &Browser, columns: u16, rows: u16, focused: bool) -> String {
         let mut terminal = Terminal::new(TestBackend::new(columns, rows)).unwrap();
-        terminal
-            .draw(|frame| draw(frame, browser, &view(focused), &settings(focused)))
-            .unwrap();
+        drawn(&mut terminal, browser, focused);
         let buffer = terminal.backend().buffer();
         (0..rows)
             .map(|row| {
@@ -715,7 +807,7 @@ mod tests {
         )
     }
 
-    /// A browser connected on a checkout page with something to do and a finished step.
+    /// A browser connected on a checkout page with something to do.
     fn connected(url: &str) -> Browser {
         let mut browser = browser();
         let (outbound, _queued) = mpsc::unbounded_channel();
@@ -737,17 +829,6 @@ mod tests {
         let now = Instant::now();
         browser.receive(1, &serde_json::to_vec(&hello).unwrap(), now);
         browser.receive(1, &serde_json::to_vec(&update).unwrap(), now);
-        let request = ToolRequest {
-            id: json!(1),
-            tool: "read_page".into(),
-            args: json!({"tab_id": 4}),
-        };
-        assert!(browser.call(request, Instant::now()).is_none());
-        browser.receive(
-            1,
-            br#"{"type":"result","id":1,"ok":true,"result":"- main"}"#,
-            now,
-        );
         browser
     }
 
@@ -813,7 +894,7 @@ mod tests {
                 &["┌ × Extension refused ", "speaks 2;"],
             );
 
-            // No row goes to a status: the tab, what waits and the last step all show at 30×6.
+            // No row goes to a status: the tabs and what waits all show at 30×6.
             let card = screen(&connected(shop), columns, rows, true);
             check(
                 &card,
@@ -821,8 +902,8 @@ mod tests {
                 &[
                     "┌ ● shop.example.com ",
                     "▸ Checkout — Example Shop",
+                    "  Docs",
                     "! Yours to do: Pay ¥299.00",
-                    "› read_page · done",
                     "s Stop",
                 ],
             );
@@ -886,9 +967,7 @@ mod tests {
             ("grey", Color::DarkGray),
         ] {
             let browser = labeled(shop, "ticks", color);
-            terminal
-                .draw(|frame| draw(frame, &browser, &view(true), &settings(true)))
-                .unwrap();
+            drawn(&mut terminal, &browser, true);
             let buffer = terminal.backend().buffer();
             assert_eq!(buffer[(2, 0)].symbol(), "●");
             assert_eq!(buffer[(2, 0)].fg, expected, "{color}");
@@ -897,9 +976,7 @@ mod tests {
         }
         // Without a name the title is as before, its dot in the frame's color.
         let browser = connected(shop);
-        terminal
-            .draw(|frame| draw(frame, &browser, &view(true), &settings(true)))
-            .unwrap();
+        drawn(&mut terminal, &browser, true);
         assert!(screen(&browser, 40, 6, true).starts_with("┌ ● shop.example.com ─"));
         assert_eq!(
             terminal.backend().buffer()[(2, 0)].fg,
@@ -931,9 +1008,7 @@ mod tests {
         let browser = connected("https://shop.example.com/");
         let mut terminal = Terminal::new(TestBackend::new(40, 6)).unwrap();
         for focused in [true, false, true, false] {
-            terminal
-                .draw(|frame| draw(frame, &browser, &view(focused), &settings(focused)))
-                .unwrap();
+            drawn(&mut terminal, &browser, focused);
             let shown: String = {
                 let buffer = terminal.backend().buffer();
                 (0..6)
@@ -949,84 +1024,183 @@ mod tests {
         }
     }
 
-    /// A browser connected with `tabs` and `pending`, after `steps` calls answered in turn.
-    fn with(tabs: Value, pending: Value, steps: &[&str]) -> Browser {
+    /// A browser connected with `tabs` and `pending`.
+    fn with(tabs: Value, pending: Value) -> Browser {
         let mut browser = browser();
         let (outbound, _queued) = mpsc::unbounded_channel();
         browser.link(1, outbound);
         let now = Instant::now();
-        let catalog: Vec<Value> = ["tabs", "read_page", "computer", "find"]
-            .iter()
-            .map(|name| json!({"name": name, "description": "A tool.", "input_schema": {"type": "object"}, "mutates": false}))
-            .collect();
-        let hello = json!({"type": "hello", "extension_version": "0.2.0", "catalog": catalog});
+        let hello = json!({
+            "type": "hello", "extension_version": "0.2.0",
+            "catalog": [{"name": "read_page", "description": "Read.", "input_schema": {"type": "object"}, "mutates": false}],
+        });
         browser.receive(1, &serde_json::to_vec(&hello).unwrap(), now);
         let update = json!({"type": "update", "state": {"tabs": tabs, "pending": pending}});
         browser.receive(1, &serde_json::to_vec(&update).unwrap(), now);
-        for (id, tool) in steps.iter().enumerate() {
-            let request = ToolRequest {
-                id: json!(id),
-                tool: (*tool).into(),
-                args: json!({}),
-            };
-            assert!(browser.call(request, now).is_none());
-            let result = json!({"type": "result", "id": id + 1, "ok": true, "result": null});
-            browser.receive(1, &serde_json::to_vec(&result).unwrap(), now);
-        }
         browser
     }
 
+    /// Twelve tabs, the sixth the current one.
+    fn many_tabs() -> Value {
+        (0..12)
+            .map(|id| json!({"id": id, "title": format!("Page {id}"), "url": format!("https://www.site{id}.example/x"), "active": id == 5}))
+            .collect()
+    }
+
+    /// The Agent begins reading the tab `tab`.
+    fn read(browser: &mut Browser, tab: i64, now: Instant) {
+        let request = ToolRequest {
+            id: json!(tab),
+            tool: "read_page".into(),
+            args: json!({"tab_id": tab}),
+        };
+        assert!(browser.call(request, now).is_none());
+    }
+
     #[test]
-    fn a_connected_card_lists_its_tabs_what_waits_and_the_latest_three_steps() {
-        // As in the card that was reported: connected, no tab yet, one step done.
-        let empty = screen(&with(json!([]), json!([]), &["tabs"]), 40, 8, true);
+    fn a_connected_card_lists_its_tabs_and_what_waits_and_no_calls() {
+        // As in the card that was reported: connected, no tab yet.
+        let empty = screen(&with(json!([]), json!([])), 40, 8, true);
         check(
             &empty,
             40,
-            &[
-                "No tab in the group yet",
-                "Pages the Agent opens show here",
-                "› tabs · done",
-            ],
+            &["No tab in the group yet", "Pages the Agent opens show here"],
         );
 
-        // Many tabs, something to approve and four steps, at every size.
-        let tabs: Vec<Value> = (0..12)
-            .map(|id| json!({"id": id, "title": format!("Page {id}"), "url": format!("https://www.site{id}.example/x"), "active": id == 5}))
-            .collect();
         let pending = json!([{"id": "a1", "kind": "approval", "summary": "Allow site5.example"}]);
-        let busy = with(
-            json!(tabs),
-            pending,
-            &["tabs", "read_page", "computer", "find"],
-        );
+        let mut busy = with(many_tabs(), pending);
+        read(&mut busy, 5, Instant::now());
         let tall = screen(&busy, 40, 8, true);
         check(
             &tall,
             40,
             &[
                 "▸ Page 5 · site5.example",
-                "  11 more tabs",
+                "  Page 3 · site3.example",
+                "  8 more tabs",
                 "! To approve: Allow site5.example",
-                "› find · done",
-                "› computer · done",
-                "› read_page · done",
             ],
         );
-        // Only the latest three steps; the current tab comes first.
-        assert!(!tall.contains("› tabs"), "{tall}");
+        assert!(!tall.contains("read_page"), "{tall}");
         let first_tab = tall.find("▸ Page 5").unwrap();
-        assert!(first_tab < tall.find("11 more tabs").unwrap(), "{tall}");
-        // Short of rows, the tabs give way first: what waits and the latest step stay.
+        assert!(first_tab < tall.find("8 more tabs").unwrap(), "{tall}");
+        // Short of rows, the tabs give way first: what waits stays.
         let small = screen(&busy, 30, 6, true);
         check(
             &small,
             30,
             &[
                 "▸ Page 5 · site5.example",
+                "  10 more tabs",
                 "! To approve: Allow",
-                "› find · done",
             ],
+        );
+    }
+
+    #[test]
+    fn the_rows_of_the_tabs_worked_in_are_marked_and_no_others() {
+        let mut browser = with(many_tabs(), json!([]));
+        let mut terminal = Terminal::new(TestBackend::new(40, 14)).unwrap();
+        let marked = |terminal: &Terminal<TestBackend>, rows: &[(u16, i64)]| -> Vec<i64> {
+            let buffer = terminal.backend().buffer();
+            rows.iter()
+                .filter(|(row, _)| {
+                    // The whole row between the edges, in a colour its text reads on.
+                    let inner = inner_area(Rect::new(0, 0, 40, 14));
+                    let filled = (inner.x..inner.right()).filter(|&column| {
+                        let cell = &buffer[(column, *row)];
+                        [WORK_STRONG, WORK_SOFT].contains(&cell.bg) && cell.fg == WORK_TEXT
+                    });
+                    let filled = filled.count();
+                    assert!(filled == 0 || filled == usize::from(inner.width));
+                    filled > 0
+                })
+                .map(|(_, tab)| *tab)
+                .collect()
+        };
+        let rows = drawn(&mut terminal, &browser, true);
+        assert_eq!(rows.len(), 12);
+        assert_eq!(rows[0], (1, 5));
+        assert!(marked(&terminal, &rows).is_empty());
+
+        let now = Instant::now();
+        read(&mut browser, 5, now);
+        read(&mut browser, 9, now);
+        let rows = drawn(&mut terminal, &browser, true);
+        assert_eq!(marked(&terminal, &rows), [5, 9]);
+    }
+
+    #[test]
+    fn a_folded_tab_is_brought_into_view_while_it_is_worked_in() {
+        let mut browser = with(many_tabs(), json!([]));
+        let listed = |browser: &Browser, rows: u16| -> Vec<i64> {
+            let mut terminal = Terminal::new(TestBackend::new(40, rows)).unwrap();
+            drawn(&mut terminal, browser, true)
+                .into_iter()
+                .map(|(_, tab)| tab)
+                .collect()
+        };
+        assert_eq!(listed(&browser, 6), [5, 0, 1]);
+        read(&mut browser, 9, Instant::now());
+        assert_eq!(listed(&browser, 6), [5, 0, 9]);
+        check(&screen(&browser, 40, 6, true), 40, &["  9 more tabs"]);
+        // With more at work than rows, the current tab gives way last.
+        for tab in [7, 8] {
+            read(&mut browser, tab, Instant::now());
+        }
+        assert_eq!(listed(&browser, 6), [7, 9, 8]);
+        // One that is in view already changes nothing.
+        let mut browser = with(many_tabs(), json!([]));
+        read(&mut browser, 0, Instant::now());
+        assert_eq!(listed(&browser, 6), [5, 0, 1]);
+    }
+
+    #[test]
+    fn a_click_finds_the_tab_on_its_row_and_nothing_elsewhere() {
+        let browser = connected("https://shop.example.com/");
+        let mut terminal = Terminal::new(TestBackend::new(40, 6)).unwrap();
+        let mut view = view(true);
+        render(
+            &mut terminal,
+            &browser,
+            &mut view,
+            &settings(true),
+            Instant::now(),
+        )
+        .unwrap();
+        assert_eq!(view.tab_rows, [(1, 4), (2, 5)]);
+        assert_eq!(view.tab_at(2), Some(5));
+        // The frame and the row of what waits are no tab's.
+        assert_eq!(view.tab_at(0), None);
+        assert_eq!(view.tab_at(3), None);
+        assert_eq!(view.nth_tab(0), Some(4));
+        assert_eq!(view.nth_tab(2), None);
+        // The help lists no tab.
+        view.help = true;
+        render(
+            &mut terminal,
+            &browser,
+            &mut view,
+            &settings(true),
+            Instant::now(),
+        )
+        .unwrap();
+        assert_eq!(view.tab_at(1), None);
+    }
+
+    #[test]
+    fn the_card_says_when_the_tab_the_user_asked_to_see_is_gone() {
+        let mut browser = connected("https://shop.example.com/");
+        let now = Instant::now();
+        browser.show_tab(5, now);
+        let update = json!({"type": "update", "state": {"tabs": [
+            {"id": 4, "title": "Checkout", "url": "https://shop.example.com/", "active": true}
+        ]}});
+        browser.receive(1, &serde_json::to_vec(&update).unwrap(), now);
+        check(
+            &screen(&browser, 40, 6, true),
+            40,
+            &[" That tab is closed ", "▸ Checkout"],
         );
     }
 
@@ -1039,7 +1213,7 @@ mod tests {
         ]);
         let page =
             json!([{"id": 1, "title": "Page", "url": "https://site.example/", "active": true}]);
-        let browser = with(page, pending, &["tabs", "read_page"]);
+        let browser = with(page, pending);
         let wide = screen(&browser, 50, 8, true);
         check(
             &wide,
@@ -1048,7 +1222,6 @@ mod tests {
                 "! To approve: Allow site.example",
                 &format!("  {link}"),
                 "! Yours to do: Pay ¥299.00",
-                "› read_page · done",
             ],
         );
         let shown: Vec<&str> = wide.lines().collect();
@@ -1059,11 +1232,7 @@ mod tests {
         assert!(shown[row + 1].contains(link), "{wide}");
         // Too narrow for the whole link, the card leaves it out rather than cut it.
         let narrow = screen(&browser, 40, 8, true);
-        check(
-            &narrow,
-            40,
-            &["! To approve: Allow site.example", "› read_page · done"],
-        );
+        check(&narrow, 40, &["! To approve: Allow site.example"]);
         assert!(!narrow.contains("tickloop-approve"), "{narrow}");
     }
 
@@ -1075,9 +1244,7 @@ mod tests {
         for (columns, rows) in sizes {
             terminal.backend_mut().resize(columns, rows);
             terminal.resize(Rect::new(0, 0, columns, rows)).unwrap();
-            terminal
-                .draw(|frame| draw(frame, &browser, &view(true), &settings(true)))
-                .unwrap();
+            drawn(&mut terminal, &browser, true);
             let buffer = terminal.backend().buffer();
             let shown = (0..rows)
                 .map(|row| {
@@ -1094,7 +1261,7 @@ mod tests {
             );
         }
         let small = screen(&browser, 30, 6, true);
-        check(&small, 30, &["› read_page · done", "? Help"]);
+        check(&small, 30, &["! Yours to do", "? Help"]);
     }
 
     /// The rows of `screen` between its top and bottom edges, with the empty ones at the end left
@@ -1121,13 +1288,11 @@ mod tests {
             browser(),
             connecting(),
             refused(),
-            with(json!([]), json!([]), &[]),
-            with(json!([]), json!([]), &["tabs"]),
+            with(json!([]), json!([])),
             connected("https://shop.example.com/checkout"),
             with(
                 json!(tabs),
                 json!([{"id": "a1", "kind": "approval", "summary": "Allow site0.example", "open_url": link}]),
-                &["tabs", "read_page", "computer", "find"],
             ),
         ];
         for browser in &cards {
@@ -1141,28 +1306,28 @@ mod tests {
                 assert_eq!(fitting.len(), usize::from(wanted - 2), "{columns} columns");
             }
         }
-        // Connected without a tab after one step: the two lines on the tabs and the step.
+        // Connected without a tab: the two lines on the tabs.
         let rows = |browser: &Browser, columns| {
             wanted_rows(browser, &view(true), &settings(true), columns)
         };
-        assert_eq!(rows(&cards[4], 40), 2 + 2 + 1);
-        // Four tabs, an approval with its link where it fits whole, the latest three steps.
-        assert_eq!(rows(&cards[6], 50), 2 + 4 + 2 + 3);
-        assert_eq!(rows(&cards[6], 40), 2 + 4 + 1 + 3);
+        assert_eq!(rows(&cards[3], 40), 2 + 2);
+        // Four tabs, an approval with its link where it fits whole.
+        assert_eq!(rows(&cards[5], 50), 2 + 4 + 2);
+        assert_eq!(rows(&cards[5], 40), 2 + 4 + 1);
         // The help lists its keys, whatever the card shows behind it.
         let help = View {
             help: true,
             ..view(true)
         };
         assert_eq!(
-            usize::from(wanted_rows(&cards[6], &help, &settings(true), 40)),
+            usize::from(wanted_rows(&cards[5], &help, &settings(true), 50)),
             2 + help_keys(false).len()
         );
         // Twelve tabs want more rows than the card declares; the host keeps it at its maximum.
         let many: Vec<Value> = (0..12)
             .map(|id| json!({"id": id, "title": format!("Page {id}"), "url": "https://a.example/", "active": id == 0}))
             .collect();
-        assert!(rows(&with(json!(many), json!([]), &[]), 40) > crate::catalog::MAX_ROWS);
+        assert!(rows(&with(json!(many), json!([])), 40) > crate::catalog::MAX_ROWS);
         assert_eq!(
             tick_market::viewport::wanted_rows(9),
             "\x1b]7777;tickloop;rows=9\x07"
@@ -1173,20 +1338,41 @@ mod tests {
     fn rendering_tells_the_host_the_rows_only_when_they_change() {
         let mut terminal = Terminal::new(TestBackend::new(40, 6)).unwrap();
         let mut view = view(true);
-        let empty = with(json!([]), json!([]), &[]);
-        render(&mut terminal, &empty, &mut view, &settings(true)).unwrap();
+        let empty = with(json!([]), json!([]));
+        render(
+            &mut terminal,
+            &empty,
+            &mut view,
+            &settings(true),
+            Instant::now(),
+        )
+        .unwrap();
         assert_eq!(view.told_rows, Some(2 + 2));
         let tabs: Vec<Value> = (0..6)
             .map(|id| json!({"id": id, "title": format!("Page {id}"), "url": "https://a.example/", "active": id == 0}))
             .collect();
-        let busy = with(json!(tabs), json!([]), &["tabs"]);
-        render(&mut terminal, &busy, &mut view, &settings(true)).unwrap();
+        let busy = with(json!(tabs), json!([]));
+        render(
+            &mut terminal,
+            &busy,
+            &mut view,
+            &settings(true),
+            Instant::now(),
+        )
+        .unwrap();
         assert_eq!(
             view.told_rows,
-            Some(2 + 6 + 1),
+            Some(2 + 6),
             "whatever rows the terminal has now"
         );
-        render(&mut terminal, &empty, &mut view, &settings(true)).unwrap();
+        render(
+            &mut terminal,
+            &empty,
+            &mut view,
+            &settings(true),
+            Instant::now(),
+        )
+        .unwrap();
         assert_eq!(view.told_rows, Some(2 + 2), "and back");
     }
 

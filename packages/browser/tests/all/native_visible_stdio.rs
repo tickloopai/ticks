@@ -331,7 +331,7 @@ fn a_hosted_browser_waits_for_the_browser_then_relays_through_the_native_host_an
     let (unknown, gone) = (unknown.unwrap(), gone.unwrap());
     assert_eq!(unknown["error"]["code"], -32000);
     assert_eq!(unknown["error"]["data"]["code"], "outcome_unknown");
-    assert_eq!(gone["params"]["data"]["last_step"]["status"], "unknown");
+    assert!(gone["params"]["data"].get("tabs").is_none());
     // A call prepared against the extension's catalog is refused unrun.
     request(
         &mut child,

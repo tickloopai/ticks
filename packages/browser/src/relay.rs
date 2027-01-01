@@ -19,8 +19,8 @@ const MAX_VERSION_CHARS: usize = 64;
 /// The longest refusal or error the Tick keeps, shows and sends: its text can quote what the
 /// extension sent.
 pub const MAX_MESSAGE_CHARS: usize = 400;
-/// The longest tool name the Tick keeps of a call for its state.
-pub const MAX_TOOL_CHARS: usize = 128;
+/// The longest tool name the Tick keeps of a pending item.
+const MAX_TOOL_CHARS: usize = 128;
 /// The longest `session` a Tick names itself by.
 pub const MAX_SESSION_CHARS: usize = 128;
 /// The longest session `title`.
@@ -127,6 +127,11 @@ pub enum ToExtension<'a> {
     Stop {
         session: &'a str,
     },
+    /// The user asks to see this tab of the session.
+    ShowTab {
+        session: &'a str,
+        tab_id: i64,
+    },
 }
 
 impl ToExtension<'_> {
@@ -202,6 +207,10 @@ pub enum FromTick {
         deadline_ms: Option<Value>,
     },
     Stop,
+    /// The user asks to see this tab of the session.
+    ShowTab {
+        tab_id: i64,
+    },
 }
 
 /// A message from the native host to a Tick, besides the extension's `update` and `result` it
@@ -294,6 +303,10 @@ pub fn parse_from_tick(message: &[u8]) -> Result<Option<FromTick>, Refusal> {
             }
         }
         "stop" => FromTick::Stop,
+        "show_tab" => match object.get("tab_id").and_then(Value::as_i64) {
+            Some(tab_id) => FromTick::ShowTab { tab_id },
+            None => return Err(malformed("its tab_id is not a tab's")),
+        },
         _ => return Ok(None),
     }))
 }
@@ -364,6 +377,10 @@ pub enum ToHost<'a> {
         deadline_ms: u64,
     },
     Stop,
+    /// The user asks to see this tab of the session.
+    ShowTab {
+        tab_id: i64,
+    },
 }
 
 impl ToHost<'_> {
@@ -701,6 +718,8 @@ mod tests {
             br#"{"type":"open","protocol":2,"session":"hosted:a"}"#.to_vec(),
             br#"{"type":"call","tool":"read_page"}"#.to_vec(),
             br#"{"type":"call","id":1}"#.to_vec(),
+            br#"{"type":"show_tab"}"#.to_vec(),
+            br#"{"type":"show_tab","tab_id":"4"}"#.to_vec(),
         ] {
             assert_eq!(
                 parse_from_tick(&malformed).unwrap_err().code,
@@ -971,6 +990,20 @@ mod tests {
             json!({"type": "call", "id": 7, "tool": "read_page", "args": {"tab_id": 412}, "timeout_ms": 55000, "deadline_ms": 1_762_700_055_000_u64})
         );
         assert_eq!(ToHost::Stop.to_vec(), br#"{"type":"stop"}"#);
+        assert_eq!(
+            json(&ToHost::ShowTab { tab_id: 412 }.to_vec()),
+            json!({"type": "show_tab", "tab_id": 412})
+        );
+        assert_eq!(
+            json(
+                &ToExtension::ShowTab {
+                    session,
+                    tab_id: 412
+                }
+                .to_vec()
+            ),
+            json!({"type": "show_tab", "session": session, "tab_id": 412})
+        );
         assert_eq!(
             json(
                 &ToTick::Hello {
