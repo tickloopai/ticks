@@ -101,6 +101,9 @@ const LOST_HINT: &str = "The browser this Chat uses went away. It may be back in
 /// What the state says once it did not come back within `LOST_WAIT`.
 const LONG_LOST_HINT: &str = "The browser this Chat uses went away and did not come back. Tell the user, and stop working in the browser; the Tick goes on in it by itself once it is open again. Use another browser only when the user says so, with use_browser.";
 
+/// What the state says once a browser went away that the Tick could not tell from another one.
+const CHOOSE_AGAIN_HINT: &str = "The browser this Chat uses went away. When one like it connects, the Tick cannot be certain that it is the same, so it goes on in none by itself. Tell the user that `browser` was lost and which `browsers` are connected, ask them to choose again, and then call use_browser with its id and label, also when the label is the same.";
+
 /// The optional request in which Tickloop tells a Tick the title of the Chat that opened it and
 /// whether calls to it wait for the user's approval, after initialization and whenever they change
 /// (Tick protocol, Section 9). A host that does not send it leaves the session named by its
@@ -373,6 +376,8 @@ pub struct Browser {
     /// Until when a browser that refused, was refused or went is left alone.
     held_off: BTreeMap<Way, Instant>,
     handshake_pause: BTreeMap<Way, Duration>,
+    /// The ids that two browsers of this computer had at the same time, as copies of a profile do.
+    copied_ids: BTreeSet<String>,
     /// When to look at the sockets again.
     look_at: Instant,
     in_use: Option<InUse>,
@@ -414,6 +419,7 @@ impl Browser {
             refusals: BTreeMap::new(),
             held_off: BTreeMap::new(),
             handshake_pause: BTreeMap::new(),
+            copied_ids: BTreeSet::new(),
             look_at: now,
             in_use: None,
             found_at: None,
@@ -508,10 +514,12 @@ impl Browser {
             .is_some_and(|in_use| in_use.way.is_remote())
     }
 
-    pub fn has_unnamed_computer(&self) -> bool {
+    /// Whether the user has to choose again once the browser in use went, as the Tick could take
+    /// another one for it.
+    pub fn must_choose_again(&self) -> bool {
         self.in_use
             .as_ref()
-            .is_some_and(|used| used.way.is_remote() && used.identity.computer.is_none())
+            .is_some_and(|in_use| !self.can_know_again(&in_use.identity))
     }
 
     /// Why there is no browser on another computer, when the Tick looks for one because none on
@@ -592,7 +600,8 @@ impl Browser {
                             // The list can already have a copy under the id of the one in use.
                             in_use.way == one.way && in_use.identity.is_still(&one.identity)
                         } else {
-                            in_use.identity.is_same(&one.identity)
+                            self.can_know_again(&in_use.identity)
+                                && in_use.identity.is_same(&one.identity)
                         }
                     }),
                     last_chosen: self
@@ -606,6 +615,16 @@ impl Browser {
                 }
             })
             .collect()
+    }
+
+    /// Whether `browser` can be told from every other one when it comes back: on another computer by
+    /// that one's name, on this one unless a copy with its id was seen beside it.
+    fn can_know_again(&self, browser: &Identity) -> bool {
+        if browser.is_remote {
+            browser.computer.is_some()
+        } else {
+            !self.copied_ids.contains(&browser.id)
+        }
     }
 
     /// The browser in use as it is connected now.
@@ -945,7 +964,9 @@ impl Browser {
         if self.has_held_off(&browsers) {
             return;
         }
-        if let Some(last) = browsers.iter().find(|browser| browser.last_chosen) {
+        let mut last = browsers.iter().filter(|browser| browser.last_chosen);
+        // Of two copies nobody knows which one was chosen.
+        if let (Some(last), None) = (last.next(), last.next()) {
             self.open(last, false, now);
             return;
         }
@@ -1106,6 +1127,18 @@ impl Browser {
             .any(|wanted| !wanted.is_still(&identity))
         {
             return self.gone(way, REFUSED_RETRY, now);
+        }
+        let has_copy = !way.is_remote()
+            && self.links.iter().any(|(other, link)| {
+                other != way
+                    && !other.is_remote()
+                    && link
+                        .browser
+                        .as_ref()
+                        .is_some_and(|one| one.id == browser.id)
+            });
+        if has_copy {
+            self.copied_ids.insert(browser.id.clone());
         }
         if let Some(link) = self.links.get_mut(way) {
             if link.browser.is_none() {
@@ -1357,17 +1390,21 @@ impl Browser {
                 ),
             };
         };
-        // Who allowed the call went by the label, so it must be this browser's.
-        match named
-            .into_iter()
-            .find(|browser| browser.label == label.trim())
-        {
-            Some(browser) => Ok(browser),
-            None => failed(
+        // Who allowed the call went by the label, so it must be this browser's alone.
+        named.retain(|browser| browser.label == label.trim());
+        if named.is_empty() {
+            return failed(
                 format!(
                     "the browser with this id is called {labels}, not as the call names it, so nothing was done; call again with that label if it is the one the user chose"
                 ),
                 "label_mismatch",
+            );
+        }
+        match <[Listed; 1]>::try_from(named) {
+            Ok([only]) => Ok(only),
+            Err(_) => failed(
+                "two browsers on this computer have this id and this label, as copies of one profile do, so nothing was done; ask the user to give one of them another name in its Tickloop extension, then call browsers again".to_owned(),
+                "label_ambiguous",
             ),
         }
     }
@@ -1756,10 +1793,8 @@ impl Browser {
                 if is_long {
                     data["long_wait"] = json!(true);
                 }
-                data["hint"] = if self.has_unnamed_computer() {
-                    json!(
-                        "The computer had no name. Ask the user to choose again from browsers before calling use_browser, even if the same label returns."
-                    )
+                data["hint"] = if self.must_choose_again() {
+                    json!(CHOOSE_AGAIN_HINT)
                 } else if is_long {
                     json!(LONG_LOST_HINT)
                 } else {
@@ -1767,7 +1802,14 @@ impl Browser {
                 };
                 self.tell_remote_absence(&mut data);
             }
-            Connection::Refused { message } => data["error"] = json!(message),
+            Connection::Refused { message } => {
+                data["error"] = json!(message);
+                if self.must_choose_again() {
+                    data["browser"] = self.used();
+                    data["browsers"] = json!(self.other_browsers());
+                    data["hint"] = json!(CHOOSE_AGAIN_HINT);
+                }
+            }
         }
         data
     }
@@ -2818,6 +2860,94 @@ mod tests {
         browser.unlink(4, now);
         assert!(browser.call(choose(11, "home"), now).is_none());
         assert_eq!(sent(&mut home), [open()]);
+    }
+
+    /// What the host of a copy of the profile `work` says, whose user named it `name`.
+    fn copy_of_work(name: &str) -> Vec<u8> {
+        let mut copy: Value = serde_json::from_slice(&who("work")).unwrap();
+        copy["name"] = json!(name);
+        encoded(&copy)
+    }
+
+    #[test]
+    fn a_copy_on_this_computer_connected_beside_the_browser_in_use_never_takes_its_place() {
+        let now = Instant::now();
+        let later = now + LOST_WAIT;
+        for is_copy_reopened in [false, true] {
+            let (mut browser, _, _queued) = connected();
+            let (outbound, mut copy) = mpsc::unbounded_channel();
+            browser.link(Way::Local(2), 2, outbound);
+            browser.receive(2, &copy_of_work("B"), now);
+            assert!(browser.is_connected());
+            if is_copy_reopened {
+                browser.unlink(2, now);
+            }
+            browser.unlink(1, now);
+            if is_copy_reopened {
+                let (outbound, reopened) = mpsc::unbounded_channel();
+                browser.link(Way::Local(1), 3, outbound);
+                browser.receive(3, &copy_of_work("B"), now);
+                copy = reopened;
+            }
+            browser.expire(later);
+            assert!(sent(&mut copy).is_empty());
+            let data = browser.data();
+            assert_eq!(data["connection"], "lost");
+            assert_eq!(data["browser"]["label"], "mini · Chrome · work");
+            assert_eq!(data["browsers"][0]["label"], "mini · Chrome · B");
+            assert!(data["hint"].as_str().unwrap().contains("choose again"));
+            // The user's word moves the Tick on.
+            let choice = use_remote(1, "work", "mini · Chrome · B");
+            assert!(browser.call(choice, later).is_none());
+            assert_eq!(sent(&mut copy), [open()]);
+        }
+    }
+
+    #[test]
+    fn a_refusal_of_the_browser_in_use_does_not_lead_into_its_copy() {
+        let now = Instant::now();
+        let (mut browser, _, _queued) = connected();
+        let (outbound, mut copy) = mpsc::unbounded_channel();
+        browser.link(Way::Local(2), 2, outbound);
+        browser.receive(2, &copy_of_work("B"), now);
+        let refused = json!({"type": "refused", "protocol": 2, "code": "session", "message": "already connected"});
+        browser.receive(1, &encoded(&refused), now);
+        browser.expire(now + REFUSED_RETRY);
+        assert!(sent(&mut copy).is_empty());
+        let data = browser.data();
+        assert_eq!(data["connection"], "refused");
+        assert_eq!(data["browsers"][0]["label"], "mini · Chrome · B");
+        assert!(data["hint"].as_str().unwrap().contains("choose again"));
+    }
+
+    #[test]
+    fn of_two_copies_on_this_computer_none_is_taken_or_chosen_by_guess() {
+        let now = Instant::now();
+        let (mut browser, _) = browser();
+        // The one chosen last was one of them, and the Tick meets both at once.
+        let mut queues = Vec::new();
+        for slot in [1, 2] {
+            let (outbound, queued) = mpsc::unbounded_channel();
+            browser.link(Way::Local(slot), slot as u64, outbound);
+            browser.receive(slot as u64, &copy_of_work("work"), now);
+            queues.push(queued);
+        }
+        // Without a file to write it to, the choice holds for this Tick.
+        assert!(browser.last.choose(&at("mini", "work")).is_err());
+        browser.expire(now + SETTLE_TIME);
+        assert_eq!(browser.data()["connection"], "choose");
+        let label = browser.browsers()[0].label.clone();
+        assert_eq!(browser.browsers()[1].label, label);
+        let (_, unclear) = browser.call(use_remote(1, "work", &label), now).unwrap();
+        let error = unclear.unwrap_err();
+        assert_eq!(error.data, Some(json!({"code": "label_ambiguous"})));
+        assert!(queues.iter_mut().all(|queued| sent(queued).is_empty()));
+        // Once the user named one of them it can be chosen.
+        browser.receive(2, &copy_of_work("B"), now);
+        let choice = use_remote(2, "work", "mini · Chrome · B");
+        assert!(browser.call(choice, now).is_none());
+        assert_eq!(sent(&mut queues[1]), [open()]);
+        assert!(sent(&mut queues[0]).is_empty());
     }
 
     #[test]

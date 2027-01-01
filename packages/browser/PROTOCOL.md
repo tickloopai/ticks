@@ -585,7 +585,9 @@ A Tick uses one browser at a time. When it starts, and while it uses none:
 4. or else none: the state's `connection` is `choose` and lists them in `browsers`, for the Agent to ask the user.
 
 **The same browser** is one with the same `id` that is certainly on the same computer: both are reached through a host on
-this one, or the names of both computers are known and equal. A browser profile copied to another computer, as when the
+this one, or the names of both computers are known and equal. Two hosts on this computer that had one `id` at the same
+time serve two browsers, copies of one profile: from then on the Tick takes neither for the other, and when the one in
+use went, the user chooses again. A browser profile copied to another computer, as when the
 user moves to a new one, keeps the `id`, and the work of a session must not go on there by itself. So a listed browser
 whose computer has another name, or none, is another browser, listed under that name or as on "another computer", and is
 used only when the user chooses it, again each time it went away. This one rule holds for the list, for the browser
@@ -624,7 +626,7 @@ reading is not reviewed, so a page must not be able to talk the Agent into it. W
 | Tool | Arguments | Does |
 | --- | --- | --- |
 | `browsers` | `other_computers`, optional: `true` when the user wants a browser on another computer | lists the connected browsers, each with its `id`, its `label`, whether it is `in_use`, whether it was `last_chosen`, and `other_computer: true` when it is on another one; answers within 5 seconds. When none of this computer is connected, or `other_computers` is `true`, the answer's `other_computers` says why there is none on another computer |
-| `use_browser` | `browser`, an `id`, and `label`, what it is called | uses that browser from now on, and answers once the session is open there. Refused while a call is running, and, with the right label in the error, when `label` is not one that `browsers` gives for that `id` (`data.code` is `label_mismatch`) |
+| `use_browser` | `browser`, an `id`, and `label`, what it is called | uses that browser from now on, and answers once the session is open there. Refused while a call is running, and, with the right label in the error, when `label` is not one that `browsers` gives for that `id` (`data.code` is `label_mismatch`), and when two copies on this computer have both the `id` and the `label` (`label_ambiguous`): the user gives one another name first |
 | `show_browser` | `browser`, an `id`, and `label`, both optional | has that browser, or the one in use, show its label in its own window for a few seconds. Refused when two browsers have that `id` and no `label` says which, with both labels in the error (`data.code` is `label_needed`) |
 
 Until the extension of the browser in use is connected, `tick/describe` offers `status` beside them, a query tool that
@@ -704,7 +706,8 @@ manifest names the next time the extension connects the port.
   `mutates: true`, so its `wait` needs approval like a click. Splitting such a tool into a reading and an acting tool
   removes the extra approvals; the protocol has no per-action `mutates`.
 - **A browser is known by the `id` and the computer its extension names, and nothing proves them.** Copies of a profile on
-  one computer, or on two of the same name, count as one browser. Between two computers that both have no name, the Tick does not
+  two computers of the same name count as one browser, and so do copies on one computer that were never connected at the
+  same time while the Tick ran. Between two computers that both have no name, the Tick does not
   notice when a copy takes the place of the browser in use.
 - **A call whose files are too slow is not stopped beside another one.** `stop` ends every call of a session, so the Tick
   then only answers that the outcome is unknown, and the page can still get the files after the Agent was told.

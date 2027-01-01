@@ -336,10 +336,12 @@ fn choose_text(browser: &Browser, zh: bool) -> String {
 fn lost_text(browser: &Browser, zh: bool) -> String {
     let label = browser.label().unwrap_or_default();
     let others = browser.other_browsers().len();
-    let mut lines = vec![match (browser.has_unnamed_computer(), zh) {
-        (true, true) => format!("{label} 已断开。电脑没有名称，请告诉 Agent 重新选择浏览器。"),
+    let mut lines = vec![match (browser.must_choose_again(), zh) {
+        (true, true) => {
+            format!("{label} 已断开。再连上时认不准是不是它，请告诉 Agent 重新选择浏览器。")
+        }
         (true, false) => format!(
-            "{label} went away. The computer had no name. Choose a browser again with the Agent."
+            "{label} went away. It cannot be told for certain when it is back. Choose a browser again with the Agent."
         ),
         (false, true) => format!("{label} 已断开。重新打开它，本会话会自动接上。"),
         (false, false) => {
