@@ -220,7 +220,7 @@ fn answer(frames: &std_mpsc::Receiver<Value>, id: u64) -> Value {
 }
 
 #[test]
-fn a_browser_on_another_computer_serves_the_session_and_nothing_is_sent_twice_when_it_is_lost() {
+fn pty_a_browser_on_another_computer_serves_the_session_and_nothing_is_sent_twice_when_it_is_lost() {
     let home = Home::new();
     let daemon = Daemon::start(home.path());
     let session = "hosted:afar";
@@ -272,7 +272,7 @@ fn a_browser_on_another_computer_serves_the_session_and_nothing_is_sent_twice_wh
 }
 
 #[test]
-fn a_daemon_that_restarts_or_starts_late_is_found() {
+fn pty_a_daemon_that_restarts_or_starts_late_is_found() {
     let home = Home::new();
     let session = "hosted:late";
     // Without a Daemon that serves the list, the Tick waits as ever.
@@ -308,7 +308,7 @@ fn a_daemon_that_restarts_or_starts_late_is_found() {
 }
 
 #[test]
-fn a_browser_here_and_those_elsewhere_are_listed_together_and_only_the_chosen_one_is_used() {
+fn pty_a_browser_here_and_those_elsewhere_are_listed_together_and_only_the_chosen_one_is_used() {
     let home = Home::new();
     let daemon = Daemon::start(home.path());
     let sockets = home.sockets();
@@ -367,7 +367,7 @@ fn a_browser_here_and_those_elsewhere_are_listed_together_and_only_the_chosen_on
 }
 
 #[test]
-fn a_link_taken_over_is_left_alone_until_the_user_wants_it_back() {
+fn pty_a_link_taken_over_is_left_alone_until_the_user_wants_it_back() {
     let home = Home::new();
     let daemon = Daemon::start(home.path());
     let (mut child, _tty, frames, _) =
