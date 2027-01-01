@@ -69,7 +69,7 @@ The user decides which browser you work in. The Tick takes the last choice if av
 
 Use `TickDescribe` once after the browser connected, and work from that answer. Its description says how to work in a browser, including what is the user's own to do there: follow it. The tools come from the extension, so describe again only when a call is refused because its revision no longer matches, or after the browser connected anew.
 
-Then use `TickCall`. An action's receipt is its check, and it says what changed: read the page or the state again only when you need something the receipt does not say. Tickloop asks the user in this Chat when a call needs their approval; there is nothing to answer in the browser.
+Then use `TickCall`. An action's receipt is its check, and it says what changed: read the page or the state again only when you need something the receipt does not say. Tickloop asks for approval in this Chat. Older extensions may also ask in the browser. For `waiting_for_approval`, tell the user what needs approval and pass along the link in the error if present. Wait for their decision.
 
 A step that is the user's own is marked with the extension's `leave_to_user`. It stays in `pending`, and on the page, until your next call in that tab.
 

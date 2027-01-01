@@ -163,7 +163,7 @@ Tick's own (`browsers`, `use_browser`, `show_browser`), `description`, `input_sc
 object, and `mutates`. A tool whose call can change anything outside its own result (click, type, navigate, open a tab,
 run JavaScript) **must** declare `mutates: true`: Tickloop decides by the Chat's permission mode whether such a call
 runs, and never repeats it on its own. Closing tabs the Agent itself opened and marking a step for the user are the
-exceptions. The extension asks the user nothing itself. Its encoded Tick descriptor, `guidance` included, must stay
+exceptions. The current extension leaves approvals to Tickloop. Its encoded Tick descriptor, `guidance` included, must stay
 within 512 KiB. The `revision` is a digest of `catalog`, the Tick's own tools, and the `id` and the computer of the
 browser, so the same catalog in the same browser keeps the same revision across reconnections, and a changed one makes
 Tickloop prepare its calls again. A call prepared, or allowed by the user, for one browser is therefore refused as stale
@@ -219,7 +219,7 @@ The host answers `welcome` once it serves the socket for this catalog, or `refus
 - `pending`: the steps left to the user in this session, which the Agent marks with the extension's `leave_to_user`, such
   as paying or entering a password: `kind` is `user_step`, `summary` is one line saying what to do, `tab_id` is the tab it
   is in, and `domain` the tab's site when it has one. An item goes when the Agent's next call works in that tab or the
-  tab is gone. An approval is never here: Tickloop asks for it in the Chat.
+  tab is gone. Tickloop asks for approvals in the Chat. Older extensions may also list their own browser approvals here and return an approval link in a `waiting_for_approval` error.
 - `last_event`, optional: one line on the latest change in this session's group the Agent did not make itself, such as a
   navigation, a tab opened or closed, or the user acting in the page.
 - `label`, optional: the session's name as the browser shows it, on its tab group and in the side panel, such as

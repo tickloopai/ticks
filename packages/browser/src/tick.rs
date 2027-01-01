@@ -1992,7 +1992,7 @@ fn outdated_note(version: &str) -> String {
         }
     };
     format!(
-        "The Tickloop extension in this browser is version {version}, older than the {EXTENSION_VERSION} this Tick expects, so tools may be missing or behave as before. Tell the user when that gets in the way, and how to update it: {update}."
+        "The Tickloop extension in this browser is version {version}, older than the {EXTENSION_VERSION} this Tick expects, so tools may be missing or behave as before. It may still ask for approval in the browser. Tell the user when that gets in the way, and how to update it: {update}."
     )
 }
 
@@ -3142,7 +3142,12 @@ mod tests {
         let data = browser.data();
         assert_eq!(data["connection"], "connected");
         let note = data["extension_outdated"].as_str().unwrap();
-        for part in ["0.1.0", EXTENSION_VERSION, "chrome://extensions"] {
+        for part in [
+            "0.1.0",
+            EXTENSION_VERSION,
+            "chrome://extensions",
+            "approval in the browser",
+        ] {
             assert!(note.contains(part), "{note}");
         }
         assert!(browser.call(request(1, "tabs"), now).is_none());
