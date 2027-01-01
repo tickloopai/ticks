@@ -26,6 +26,7 @@ serde_json = "1"
 sha1 = "0.10"
 tickloop-tick-command.workspace = true
 tickloop-tick-market.workspace = true
+tickloop-tick-packages.workspace = true
 tickloop-tick-protocol.workspace = true
 tickloop-tick-provider.workspace = true
 tickloop-tick-sdk.workspace = true
@@ -34,5 +35,4 @@ tokio = { version = "1", features = ["io-std", "io-util", "macros", "net", "rt-m
 
 [dev-dependencies]
 tempfile = "3"
-tickloop-tick-packages.workspace = true
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }

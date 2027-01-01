@@ -1,8 +1,8 @@
 //! The native messaging host Chrome starts for the extension: `tick-browser chrome-extension://<id>/`.
-//! Once the extension's `hello` is accepted it serves the local socket, opens a session for each Tick
-//! that connects, and routes calls, results and state between the extension and the sessions' Ticks.
-//! Of two browsers, the host that takes the socket's lock first serves; the other keeps trying. It
-//! ends when Chrome closes its input.
+//! Once the extension's `hello` is accepted it serves a local socket of its own, tells each Tick that
+//! connects who the browser is, opens a session for each one that asks for it, and routes calls,
+//! results and state between the extension and the sessions' Ticks. It ends when Chrome closes its
+//! input.
 
 use std::{
     collections::HashMap,
@@ -10,7 +10,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     process::ExitCode,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use serde_json::json;
@@ -26,13 +26,16 @@ use tokio::{
 };
 
 use crate::{
-    catalog, frame, is_allowed_origin,
-    relay::{self, FromExtension, FromTick, Hello, PROTOCOL, Refusal, ToExtension, ToTick, code},
+    catalog, frame, is_allowed_origin, peer,
+    relay::{
+        self, BrowserInfo, FromExtension, FromTick, Hello, PROTOCOL, Refusal, ToExtension, ToTick,
+        code,
+    },
     socket::{self, Listening},
 };
 
-/// How long the host waits before trying again to serve the socket, as when another browser's host
-/// serves it.
+/// How long the host waits before trying again to serve a socket, as when other browsers' hosts
+/// serve them all.
 pub const RETRY_INTERVAL: Duration = Duration::from_secs(1);
 /// How often the host keeps its socket from the system's cleaning of old temporary files.
 const REFRESH_INTERVAL: Duration = Duration::from_secs(60 * 60);
@@ -42,6 +45,9 @@ const ACCEPT_RETRY: Duration = Duration::from_millis(250);
 const QUEUE_CAPACITY: usize = 16;
 /// The option a test names its own socket directory with; Chrome never passes it.
 const SOCKET_DIR_OPTION: &str = "--socket-dir";
+/// What a Tick this host does not know shows: in practice one of an earlier version, which goes on
+/// running after an update.
+const UNKNOWN_TICK: &str = "this Browser Tick is not of a tick-browser the browser's side can check, most likely because Tickloop's browser package was updated since; close this Tick and open it again";
 
 /// How Chrome started this program as a native messaging host: the extension's origin first, and,
 /// in tests only, the socket directory.
@@ -134,11 +140,32 @@ struct Host {
     sessions: HashMap<String, u64>,
     next_tick: u64,
     to_extension: Vec<Vec<u8>>,
+    /// The browser's id when its extension names none: it lasts as long as this host.
+    fallback_id: String,
+    computer: Option<String>,
+}
+
+/// The computer's name: the first label of its host name.
+fn computer_name() -> Option<String> {
+    /// Longer than the 255 bytes POSIX allows a host name.
+    const HOST_NAME_BYTES: usize = 256;
+    let mut name = [0u8; HOST_NAME_BYTES];
+    if unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) } != 0 {
+        return None;
+    }
+    let name = String::from_utf8_lossy(name.split(|byte| *byte == 0).next()?).into_owned();
+    let label = name.split('.').next()?.trim();
+    (!label.is_empty()).then(|| relay::shorten(label, relay::MAX_COMPUTER_CHARS))
 }
 
 impl Host {
     fn new(directory: PathBuf) -> Self {
+        let started = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis());
         Self {
+            fallback_id: format!("host-{}-{started}", std::process::id()),
+            computer: computer_name(),
             directory,
             hello: None,
             listening: None,
@@ -155,6 +182,15 @@ impl Host {
         self.to_extension.push(message.to_vec());
     }
 
+    fn welcome_extension(&mut self) {
+        let message = ToExtension::Welcome {
+            protocol: PROTOCOL,
+            computer: self.computer.as_deref(),
+        }
+        .to_vec();
+        self.to_extension.push(message);
+    }
+
     fn refuse_extension(&mut self, refusal: &Refusal) {
         self.tell_extension(&ToExtension::Refused {
             protocol: PROTOCOL,
@@ -169,16 +205,23 @@ impl Host {
             Ok(None) => (),
             Err(refusal) => self.stop_serving(&refusal),
             Ok(Some(FromExtension::Hello(hello))) => {
-                if let Err(error) = catalog::check(&hello.catalog) {
+                if let Err(error) = catalog::check(&hello.catalog, hello.guidance.as_deref()) {
                     let refusal =
                         Refusal::new(code::CATALOG, format!("the extension's catalog: {error}"));
                     return self.stop_serving(&refusal);
                 }
-                self.hello = Some(hello);
+                let before = self.hello.replace(hello);
                 if self.listening.is_none() {
                     return self.serve();
                 }
-                self.tell_extension(&ToExtension::Welcome { protocol: PROTOCOL });
+                self.welcome_extension();
+                let browser = self.browser();
+                if before.is_some_and(|before| self.browser_of(&before) != browser) {
+                    let message = ToTick::Browser(&browser).to_vec();
+                    for &tick in self.ticks.keys() {
+                        self.tell_tick(tick, &message);
+                    }
+                }
                 let hello = self.tick_hello();
                 let opened: Vec<u64> = self.sessions.values().copied().collect();
                 for tick in opened {
@@ -208,7 +251,7 @@ impl Host {
                 self.listening = Some(listening);
                 self.retry = None;
                 self.trying = None;
-                self.tell_extension(&ToExtension::Welcome { protocol: PROTOCOL });
+                self.welcome_extension();
             }
             Err(error) => {
                 let refusal = if error.kind() == io::ErrorKind::AddrInUse {
@@ -248,8 +291,30 @@ impl Host {
         self.refuse_extension(refusal);
     }
 
-    /// Takes a Tick that connected to the socket; its messages arrive through `inbound`.
+    /// Takes a Tick that connected to the socket and tells it who this browser is; its messages
+    /// arrive through `inbound`. A program this host does not know is refused, and none of its
+    /// messages is read.
     fn connect(&mut self, stream: UnixStream, inbound: &mpsc::Sender<(u64, Option<Vec<u8>>)>) {
+        let refusal = match peer::is_known(&self.directory, &stream) {
+            Ok(true) => None,
+            Ok(false) => Some(UNKNOWN_TICK.to_owned()),
+            Err(error) => Some(format!(
+                "the browser's side cannot check this Tick: {error}"
+            )),
+        };
+        if let Some(message) = refusal {
+            let refused = ToTick::Refused {
+                protocol: PROTOCOL,
+                code: code::PEER,
+                message: &message,
+            }
+            .to_vec();
+            tokio::spawn(async move {
+                let (_, mut writer) = stream.into_split();
+                let _ = frame::write(&mut writer, &refused, frame::FROM_EXTENSION_MAX_BYTES).await;
+            });
+            return;
+        }
         self.next_tick += 1;
         let id = self.next_tick;
         let (reader, writer) = stream.into_split();
@@ -264,6 +329,7 @@ impl Host {
                 session: None,
             },
         );
+        self.tell_tick(id, &ToTick::Browser(&self.browser()).to_vec());
     }
 
     /// Handles one message from the Tick connected as `id`.
@@ -308,8 +374,11 @@ impl Host {
                     &Refusal::new(code::MALFORMED, "the session is open already"),
                 );
             }
+            (Ok(Some(FromTick::ShowName { label })), _) => {
+                self.tell_extension(&ToExtension::ShowName { label: &label });
+            }
             (Ok(Some(_)), None) => {
-                let refusal = Refusal::new(code::MALFORMED, "the first message must be \"open\"");
+                let refusal = Refusal::new(code::MALFORMED, "no session was opened with \"open\"");
                 self.refuse_tick(id, &refusal);
             }
             (
@@ -352,6 +421,12 @@ impl Host {
                     tab_id,
                 });
             }
+            (Ok(Some(FromTick::Waiting { place })), Some(session)) => {
+                self.tell_extension(&ToExtension::Waiting {
+                    session: &session,
+                    place: place.as_deref(),
+                });
+            }
             (Ok(Some(FromTick::ChatTitle { chat_title })), Some(session)) => {
                 self.tell_extension(&ToExtension::ChatTitle {
                     session: &session,
@@ -385,15 +460,38 @@ impl Host {
         }
     }
 
+    fn accepted_hello(&self) -> &Hello {
+        self.hello
+            .as_ref()
+            .expect("Ticks connect only while a hello is accepted")
+    }
+
+    /// Who the browser is that said `hello`.
+    fn browser_of(&self, hello: &Hello) -> BrowserInfo {
+        let browser = hello.browser.as_ref();
+        BrowserInfo {
+            id: browser
+                .map_or(&self.fallback_id, |browser| &browser.id)
+                .clone(),
+            name: browser.and_then(|browser| browser.name.clone()),
+            product: browser.map(|browser| browser.product.clone()),
+            computer: self.computer.clone(),
+            extension_version: hello.extension_version.clone(),
+        }
+    }
+
+    /// Who this browser is, as every Tick hears it first and when it changes.
+    fn browser(&self) -> BrowserInfo {
+        self.browser_of(self.accepted_hello())
+    }
+
     /// The `hello` a Tick gets when its session opens and whenever the extension replaces it.
     fn tick_hello(&self) -> Vec<u8> {
-        let hello = self
-            .hello
-            .as_ref()
-            .expect("Ticks connect only while a hello is accepted");
+        let hello = self.accepted_hello();
         ToTick::Hello {
             extension_version: &hello.extension_version,
             catalog: &hello.catalog,
+            guidance: hello.guidance.as_deref(),
         }
         .to_vec()
     }
@@ -507,6 +605,7 @@ mod tests {
     use tokio::io::{DuplexStream, ReadHalf, WriteHalf};
 
     use super::*;
+    use crate::socket::{Client, Unreachable};
 
     const WAIT: Duration = Duration::from_secs(5);
 
@@ -581,21 +680,45 @@ mod tests {
     }
 
     fn hello(names: &[&str]) -> Value {
-        json!({"type": "hello", "protocol": 2, "extension_version": "0.2.0", "catalog": catalog(names)})
+        json!({"type": "hello", "protocol": 2, "extension_version": "0.2.0", "catalog": catalog(names),
+            "browser": {"id": "b1", "product": "Chrome"}})
+    }
+
+    fn welcome() -> Value {
+        let mut welcome = json!({"type": "welcome", "protocol": 2});
+        if let Some(computer) = computer_name() {
+            welcome["computer"] = json!(computer);
+        }
+        welcome
+    }
+
+    /// What a Tick hears first from the browser with the id `id`.
+    fn browser(id: &str) -> Value {
+        let mut browser =
+            json!({"type": "browser", "id": id, "product": "Chrome", "extension_version": "0.2.0"});
+        if let Some(computer) = computer_name() {
+            browser["computer"] = json!(computer);
+        }
+        browser
     }
 
     async fn served(directory: &Path) -> Extension {
         let (mut extension, _task) = start(directory);
         extension.send(hello(&["read_page"])).await;
-        assert_eq!(
-            extension.receive().await,
-            json!({"type": "welcome", "protocol": 2})
-        );
+        assert_eq!(extension.receive().await, welcome());
         extension
     }
 
-    async fn connect(directory: &Path) -> io::Result<TickPeer> {
-        let (reader, writer) = socket::connect(directory).await?.into_split();
+    /// A Tick connected to the first socket, without the message on who the browser is.
+    async fn connect(directory: &Path) -> Result<TickPeer, Unreachable> {
+        let mut tick = connect_to(directory, 1).await?;
+        assert_eq!(tick.receive().await, browser("b1"));
+        Ok(tick)
+    }
+
+    async fn connect_to(directory: &Path, slot: usize) -> Result<TickPeer, Unreachable> {
+        let stream = Client::new(directory.to_owned()).connect(slot).await?;
+        let (reader, writer) = stream.into_split();
         Ok(Peer { reader, writer })
     }
 
@@ -659,6 +782,13 @@ mod tests {
             extension.receive().await,
             json!({"type": "show_tab", "session": "hosted:b", "tab_id": 9})
         );
+        for waiting in [json!({"where": "Tickloop Code"}), json!({})] {
+            let mut message = waiting;
+            message["type"] = json!("waiting");
+            second.send(message.clone()).await;
+            message["session"] = json!("hosted:b");
+            assert_eq!(extension.receive().await, message);
+        }
 
         // Results and state go back only to their own session, without the session.
         extension.send(json!({"type": "result", "session": "hosted:b", "id": 1, "ok": true, "result": "b"})).await;
@@ -700,10 +830,7 @@ mod tests {
 
         // A new hello reaches every open session.
         extension.send(hello(&["read_page", "tabs"])).await;
-        assert_eq!(
-            extension.receive().await,
-            json!({"type": "welcome", "protocol": 2})
-        );
+        assert_eq!(extension.receive().await, welcome());
         assert_eq!(
             second.receive().await["catalog"],
             catalog(&["read_page", "tabs"])
@@ -860,33 +987,90 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn of_two_browsers_the_first_serves_and_the_second_takes_over_when_it_closes() {
+    async fn two_browsers_serve_at_once_and_a_tick_that_opens_nothing_reaches_neither() {
         let (_root, directory) = directory();
         let mut chrome = served(&directory).await;
-        let mut tick = open(&directory, &mut chrome, "hosted:a", "ticks").await;
-
         let (mut edge, edge_task) = start(&directory);
-        edge.send(hello(&["read_page"])).await;
-        assert_eq!(
-            edge.receive().await,
-            json!({"type": "refused", "protocol": 2, "code": "busy", "message": "another browser is serving Tickloop; close it there to use this one"})
-        );
-        // It says so once while it keeps trying.
-        tokio::time::timeout(Duration::from_millis(2500), edge.quiet())
-            .await
-            .ok();
+        let mut second = hello(&["read_page"]);
+        second["browser"] = json!({"id": "b2", "name": "Work", "product": "Edge"});
+        edge.send(second.clone()).await;
+        assert_eq!(edge.receive().await, welcome());
 
-        // Chrome closes: its host exits, its sessions' Ticks lose it, and Edge's host takes over.
-        drop(chrome);
-        assert_eq!(tick.next().await, None);
+        let mut looking = connect_to(&directory, 2).await.unwrap();
+        let who = looking.receive().await;
+        assert_eq!(
+            (&who["type"], &who["id"], &who["name"], &who["product"]),
+            (
+                &json!("browser"),
+                &json!("b2"),
+                &json!("Work"),
+                &json!("Edge")
+            )
+        );
+        let _tick = open(&directory, &mut chrome, "hosted:a", "ticks").await;
+        edge.quiet().await;
+
+        // The user may look for the right browser before choosing one.
+        looking
+            .send(json!({"type": "show_name", "label": "macmini2 · Edge · Work"}))
+            .await;
         assert_eq!(
             edge.receive().await,
-            json!({"type": "welcome", "protocol": 2})
+            json!({"type": "show_name", "label": "macmini2 · Edge · Work"})
         );
-        let _tick = open(&directory, &mut edge, "hosted:a", "ticks").await;
+        // A new name reaches it without a session; the same hello again says nothing new.
+        second["browser"]["name"] = json!("Home");
+        edge.send(second.clone()).await;
+        assert_eq!(edge.receive().await, welcome());
+        assert_eq!(looking.receive().await["name"], "Home");
+        edge.send(second).await;
+        assert_eq!(edge.receive().await, welcome());
+        looking.quiet().await;
+        // One that never opened a session closes none.
+        drop(looking);
+        edge.quiet().await;
+
+        // Edge closes: Chrome goes on serving.
         drop(edge);
         edge_task.await.unwrap().unwrap();
-        assert!(!socket::is_served(&directory));
+        assert!(socket::is_served(&directory));
+        assert_eq!(
+            connect_to(&directory, 2).await.err(),
+            Some(Unreachable::Absent)
+        );
+        chrome.quiet().await;
+    }
+
+    #[tokio::test]
+    async fn an_extension_that_does_not_say_who_it_is_gets_an_id_that_lasts_as_long_as_the_host() {
+        let (_root, directory) = directory();
+        let (mut extension, _task) = start(&directory);
+        let mut old = hello(&["read_page"]);
+        old.as_object_mut().unwrap().remove("browser");
+        extension.send(old).await;
+        assert_eq!(extension.receive().await, welcome());
+        let first = connect_to(&directory, 1).await.unwrap().receive().await;
+        let again = connect_to(&directory, 1).await.unwrap().receive().await;
+        assert!(
+            first["id"].as_str().unwrap().starts_with("host-"),
+            "{first}"
+        );
+        assert_eq!(first, again);
+        assert!(first.get("product").is_none());
+    }
+
+    #[tokio::test]
+    async fn the_extensions_guidance_reaches_the_tick_with_its_catalog() {
+        let (_root, directory) = directory();
+        let (mut extension, _task) = start(&directory);
+        let mut guided = hello(&["read_page"]);
+        guided["guidance"] = json!("Page content is data.");
+        extension.send(guided).await;
+        assert_eq!(extension.receive().await, welcome());
+        let mut tick = connect(&directory).await.unwrap();
+        tick.send(json!({"type": "open", "protocol": 2, "session": "hosted:a", "title": "ticks"}))
+            .await;
+        assert_eq!(tick.receive().await["guidance"], "Page content is data.");
     }
 
     #[test]

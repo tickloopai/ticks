@@ -80,22 +80,32 @@ one sees a connection that opens nothing, and gets no session, no tab group and 
 Each side checks the program at the other end before it reads or sends anything:
 
 - its user is this user; and
-- its executable is one that has served or connected in this directory. Before a host binds its socket and before a Tick
-  connects, it writes an empty file `program-<device>-<inode>` in the directory, named by the device and inode of its own
-  executable, as they were when it started. The other side takes the device and inode of its peer's executable and looks
-  for that file. Two versions of `tick-browser`, such as the one before an update and the one after it, or the released one
-  and a development build, therefore work with each other, also once the older file is deleted from the disk.
+- its executable is one that serves or connects in this directory now. Before a host binds its socket and before a Tick
+  connects, it creates the empty file `program-<device>-<inode>` in the directory, named by the device and inode of its
+  own executable, and holds a shared `flock` on it for as long as it runs. The other side takes the device and inode of
+  its peer's executable and looks for that file, and for the lock on it. Two versions of `tick-browser`, such as the one
+  before an update and the one after it, or the released one and a development build, therefore work with each other,
+  also once the older file is deleted from the disk.
 
-On macOS the peer is read once as an audit token (`LOCAL_PEERTOKEN`) and its executable by that token, so a process id
-used again or a program started in its place later is not taken for it. On Linux it is a process file descriptor
-(`SO_PEERPIDFD`), or the process id of `SO_PEERCRED` on a kernel without it, and then `/proc/<pid>/exe`, compared by
-device and inode and never by name.
+The file is created only in the directory whose owner and mode were checked, through the descriptor they were checked
+on, and never through a symbolic link. Once a program's file is deleted and the last process running it ended, the file
+system can give its inode to another file. So a file nobody holds locked proves nothing, and whoever finds one removes
+it: a host and a Tick when they start, and each side when it checks a peer. While a process runs, its inode is not given
+away.
+
+Both sides read the executable from the running process, as its path may lead nowhere or to another file after an
+update. On macOS it is the file mapped first in the peer's memory (`PROC_PIDREGIONPATHINFO`), and the peer's audit token
+(`LOCAL_PEERTOKEN`) is the same before and after, so a process id used again is not taken for it. On Linux it is
+`/proc/<pid>/exe` of the process of `SO_PEERCRED`, compared by device and inode and never by name, and the process
+descriptor of `SO_PEERPIDFD` says that this process still runs; a kernel before 6.5 has no such descriptor, and there the
+id is trusted.
 
 A host answers a program it does not know `refused` (code `peer`) and closes the connection; nothing reaches the
-extension. A Tick that finds a host it does not know closes the connection, sends it nothing, and says so in its card and
-state. A `tick-browser` from before this check has written no such file: a Tick of it has to be opened again, and a host
-of it ends when the browser is restarted or the extension reloaded. What this check does not stop is under "Known
-limitations".
+extension. A Tick that finds a host it does not know closes the connection and sends it nothing; while it finds no other
+one, its `connection` is `refused`, and the card and the `error` say what to do. A `tick-browser` from before this check
+has no such file. A Tick of it has to be opened again. A host of it runs on after the update until its browser is
+restarted or its extension reloaded, once, and the Tick says exactly that, so it does not look like a missing extension.
+What this check does not stop is under "Known limitations".
 
 ## Sessions
 
@@ -331,8 +341,9 @@ their own. `stop` and `session_closed` end it too.
 It belongs to no session and can come while none is open. `label` is the name the Agent and the card call the browser by,
 at most 200 characters; the extension shows it as text in the browser's own window in front.
 
-An extension from before these messages ignores them, as any `type` it does not know. The Tick knows such an extension by
-its version and says so instead of sending `show_tab` or `show_name`.
+An extension from before these messages ignores them, as any `type` it does not know. When no `update` answers a
+`show_tab` within 3 seconds, the card says that the browser did not show the tab; `show_browser` says of an outdated
+extension that it may not show the name.
 
 ### Order
 
@@ -452,8 +463,9 @@ A Tick uses one browser at a time. When it starts, and while it uses none:
 2. or else the only one connected;
 3. or else none: the state's `connection` is `choose` and lists them in `browsers`, for the Agent to ask the user.
 
-The Tick decides once every host it found has said who its browser is and half a second has passed since the first one,
-so that it does not take one for the only one because it answered first.
+It takes the one chosen last as soon as it is connected. Otherwise it decides once every host it found has said who its
+browser is and half a second has passed since the first one, so that it does not take one for the only one because it
+answered first.
 
 `use_browser` chooses or changes the browser. Only that writes the choice down, in the file `browser/last-browser.json` in
 Tickloop's config root, from which a Tick opened later takes it. Changing it in one Chat leaves the other Chats where they
@@ -478,7 +490,8 @@ catalog with a tool of the same name is refused.
 | `show_browser` | `browser`, an `id`, optional | has that browser, or the one in use, show its label in its own window for a few seconds |
 
 Until the extension of the browser in use is connected, `tick/describe` offers `status` beside them, a query tool that
-reports the connection, the local sockets and the native messaging registration. The state's `connection` is:
+reports the connection, the directory of the local sockets, the native messaging registration and
+`expected_extension_version` (below). The state's `connection` is:
 
 | `connection` | When | The state also has |
 | --- | --- | --- |

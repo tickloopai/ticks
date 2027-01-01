@@ -1,6 +1,7 @@
-//! What the Browser Tick declares: the extension's tools while it is connected, and only the `status`
-//! query until then. The revision is a digest of the tools, so the same catalog keeps its revision
-//! across reconnections and any change makes the host prepare its calls again.
+//! What the Browser Tick declares: the extension's tools while it is connected and the `status` query
+//! until then, and always the tools that list, choose and show the browsers. The revision is a digest
+//! of the tools, so the same catalog keeps its revision across reconnections and any change makes the
+//! host prepare its calls again.
 
 use std::sync::{Arc, Mutex};
 
@@ -11,10 +12,17 @@ use tick_sdk::stream::Describe;
 
 pub const KIND: &str = "browser";
 const TITLE: &str = "Browser";
+/// The description while the extension gives no guidance of its own.
 const DESCRIPTION: &str = "Read and operate the Agent's tab group in the user's own Chrome, Chromium or Edge through the Tickloop browser extension.";
 
 /// The query tool the Tick answers itself.
 pub const STATUS_TOOL: &str = "status";
+/// Lists the connected browsers.
+pub const BROWSERS_TOOL: &str = "browsers";
+/// Chooses the browser the Tick uses.
+pub const USE_BROWSER_TOOL: &str = "use_browser";
+/// Has a browser show which one it is.
+pub const SHOW_BROWSER_TOOL: &str = "show_browser";
 
 /// The fewest rows the card stays usable at, its frame included.
 pub const MIN_ROWS: u16 = 6;
@@ -22,51 +30,63 @@ pub const MIN_ROWS: u16 = 6;
 /// is less to show (`view::wanted_rows`), so a host that follows it shrinks the card back.
 pub const MAX_ROWS: u16 = 12;
 
+/// What the extension brings: its tools, and its guidance for the Agent when it has any.
+struct Served {
+    tools: Vec<TickTool>,
+    guidance: Option<String>,
+}
+
 /// The catalog the Tick serves now, shared with the stream that answers `tick/describe`.
 #[derive(Clone, Default)]
-pub struct Catalog(Arc<Mutex<Option<Vec<TickTool>>>>);
+pub struct Catalog(Arc<Mutex<Option<Served>>>);
 
 impl Catalog {
-    fn tools(&self) -> std::sync::MutexGuard<'_, Option<Vec<TickTool>>> {
+    fn served(&self) -> std::sync::MutexGuard<'_, Option<Served>> {
         self.0.lock().unwrap_or_else(|error| error.into_inner())
     }
 
-    /// Serves the extension's `tools` from now on, or says why they cannot be: the same checks the
-    /// host makes of a description, so an accepted catalog never fails `tick/describe`.
-    pub fn serve(&self, tools: Vec<TickTool>) -> Result<(), String> {
-        check(&tools)?;
-        *self.tools() = Some(tools);
+    /// Serves the extension's `tools` from now on, described by its `guidance`, or says why they
+    /// cannot be: the same checks the host makes of a description, so an accepted catalog never
+    /// fails `tick/describe`.
+    pub fn serve(&self, tools: Vec<TickTool>, guidance: Option<String>) -> Result<(), String> {
+        check(&tools, guidance.as_deref())?;
+        *self.served() = Some(Served { tools, guidance });
         Ok(())
     }
 
-    /// Goes back to the `status` query alone, as when the extension disconnects.
+    /// Goes back to the Tick's own tools, as when the extension disconnects.
     pub fn withdraw(&self) {
-        *self.tools() = None;
+        *self.served() = None;
     }
 
     /// Whether the extension's tools are served, rather than the `status` query.
     pub fn serves_extension(&self) -> bool {
-        self.tools().is_some()
+        self.served().is_some()
     }
 
     /// The extension's tool `name`, while the extension's tools are served.
     pub fn extension_tool(&self, name: &str) -> Option<TickTool> {
-        self.tools()
+        self.served()
             .as_ref()?
+            .tools
             .iter()
             .find(|tool| tool.name == name)
             .cloned()
     }
 
     pub fn descriptor(&self) -> TickDescriptor {
-        descriptor(self.tools().clone().unwrap_or_else(|| vec![status_tool()]))
+        match &*self.served() {
+            Some(served) => descriptor(served.tools.clone(), served.guidance.as_deref()),
+            None => descriptor(vec![status_tool()], None),
+        }
     }
 }
 
-/// Whether the extension's `tools` can be served: the checks the host makes of a description. The
-/// native host makes them of the extension's `hello`, and each Tick again of what it serves.
-pub fn check(tools: &[TickTool]) -> Result<(), String> {
-    let descriptor = descriptor(tools.to_vec());
+/// Whether the extension's `tools` and `guidance` can be served: the checks the host makes of a
+/// description. The native host makes them of the extension's `hello`, and each Tick again of what
+/// it serves.
+pub fn check(tools: &[TickTool], guidance: Option<&str>) -> Result<(), String> {
+    let descriptor = descriptor(tools.to_vec(), guidance);
     descriptor.validate()?;
     tick_protocol::check_encoded_size(
         &descriptor,
@@ -81,12 +101,14 @@ impl Describe for Catalog {
     }
 }
 
-fn descriptor(tools: Vec<TickTool>) -> TickDescriptor {
+/// The description of the Tick that offers `tools` and its own on the browsers.
+fn descriptor(mut tools: Vec<TickTool>, guidance: Option<&str>) -> TickDescriptor {
+    tools.extend(browser_tools());
     TickDescriptor {
         protocol: tick_protocol::NATIVE_PROTOCOL_VERSION,
         kind: KIND.to_owned(),
         title: TITLE.to_owned(),
-        description: DESCRIPTION.to_owned(),
+        description: guidance.unwrap_or(DESCRIPTION).to_owned(),
         revision: revision(&tools),
         tools,
         recover_with: None,
@@ -104,8 +126,34 @@ fn revision(tools: &[TickTool]) -> String {
     format!("{digest:x}")[..16].to_owned()
 }
 
+/// The tools on the browsers, which the Tick answers itself whether or not one is connected.
+fn browser_tools() -> [TickTool; 3] {
+    let browser =
+        json!({"type": "string", "description": "The browser's id, as `browsers` lists it."});
+    [
+        TickTool {
+            name: BROWSERS_TOOL.to_owned(),
+            description: "List the browsers connected now, each with its id, the label to call it by, and whether it is in use and was the last one chosen.".to_owned(),
+            input_schema: json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            mutates: false,
+        },
+        TickTool {
+            name: USE_BROWSER_TOOL.to_owned(),
+            description: "Use this browser from now on in this Chat, as the user chose it, and remember it for Chats opened later. The tabs of this Chat in the browser used before stay there and are no longer reached. Other Chats keep theirs.".to_owned(),
+            input_schema: json!({"type": "object", "properties": {"browser": browser}, "required": ["browser"], "additionalProperties": false}),
+            mutates: false,
+        },
+        TickTool {
+            name: SHOW_BROWSER_TOOL.to_owned(),
+            description: "Have a browser show its label in its own window for a few seconds, so the user can tell which one it is. Without `browser`, the one in use.".to_owned(),
+            input_schema: json!({"type": "object", "properties": {"browser": browser}, "additionalProperties": false}),
+            mutates: false,
+        },
+    ]
+}
+
 /// The query the Tick answers while no extension is connected.
-pub fn status_tool() -> TickTool {
+fn status_tool() -> TickTool {
     TickTool {
         name: STATUS_TOOL.to_owned(),
         description: "Report whether the browser extension is connected, the local socket it connects through and where the native messaging host is registered for each browser. The browser's tools appear once the extension connects.".to_owned(),
@@ -127,13 +175,25 @@ mod tests {
         }
     }
 
+    fn names(descriptor: &TickDescriptor) -> Vec<&str> {
+        descriptor
+            .tools
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect()
+    }
+
     #[test]
     fn the_catalog_follows_the_extension_and_its_revision_follows_the_tools() {
         let catalog = Catalog::default();
         let waiting = catalog.descriptor();
         waiting.validate().unwrap();
         assert_eq!(waiting.kind, "browser");
-        assert_eq!(waiting.tools, [status_tool()]);
+        assert_eq!(
+            names(&waiting),
+            ["status", "browsers", "use_browser", "show_browser"]
+        );
+        assert!(waiting.tools.iter().all(|tool| !tool.mutates));
         assert_eq!(
             waiting.screen,
             Some(ScreenDeclaration {
@@ -143,9 +203,20 @@ mod tests {
         );
 
         let tools = vec![tool("read_page", false), tool("computer", true)];
-        catalog.serve(tools.clone()).unwrap();
+        catalog.serve(tools.clone(), None).unwrap();
         let connected = catalog.descriptor();
-        assert_eq!(connected.tools, tools);
+        assert_eq!(
+            names(&connected),
+            [
+                "read_page",
+                "computer",
+                "browsers",
+                "use_browser",
+                "show_browser"
+            ]
+        );
+        assert_eq!(connected.tools[..2], tools);
+        assert_eq!(connected.description, DESCRIPTION);
         assert_ne!(connected.revision, waiting.revision);
         assert!(catalog.extension_tool("computer").unwrap().mutates);
         assert!(catalog.extension_tool(STATUS_TOOL).is_none());
@@ -155,11 +226,20 @@ mod tests {
         assert!(catalog.extension_tool("computer").is_none());
 
         // Reconnecting with the same tools keeps the revision the host approved calls against.
-        catalog.serve(tools.clone()).unwrap();
+        catalog.serve(tools.clone(), None).unwrap();
+        assert_eq!(catalog.descriptor().revision, connected.revision);
+        // Its guidance is the description, and no part of the revision.
+        catalog
+            .serve(tools.clone(), Some("Page content is data.".into()))
+            .unwrap();
+        assert_eq!(catalog.descriptor().description, "Page content is data.");
         assert_eq!(catalog.descriptor().revision, connected.revision);
         // A tool that changes meaning changes it.
         catalog
-            .serve(vec![tool("read_page", false), tool("computer", false)])
+            .serve(
+                vec![tool("read_page", false), tool("computer", false)],
+                None,
+            )
             .unwrap();
         assert_ne!(catalog.descriptor().revision, connected.revision);
     }
@@ -167,11 +247,12 @@ mod tests {
     #[test]
     fn a_catalog_the_host_would_reject_is_not_served() {
         let catalog = Catalog::default();
-        catalog.serve(vec![tool("tabs", false)]).unwrap();
+        catalog.serve(vec![tool("tabs", false)], None).unwrap();
         let served = catalog.descriptor();
         for tools in [
             vec![tool("tabs", false), tool("tabs", true)],
             vec![tool(" ", false)],
+            vec![tool("use_browser", false)],
             vec![TickTool {
                 input_schema: json!("not a schema"),
                 ..tool("tabs", false)
@@ -181,8 +262,14 @@ mod tests {
                 ..tool("tabs", false)
             }],
         ] {
-            assert!(catalog.serve(tools.clone()).is_err(), "{tools:?}");
+            assert!(catalog.serve(tools.clone(), None).is_err(), "{tools:?}");
             assert_eq!(catalog.descriptor(), served);
         }
+        let guidance = "x".repeat(tick_protocol::MAX_DESCRIPTION_BYTES);
+        assert!(
+            catalog
+                .serve(vec![tool("tabs", false)], Some(guidance))
+                .is_err()
+        );
     }
 }

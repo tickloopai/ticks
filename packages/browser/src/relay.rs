@@ -25,6 +25,16 @@ pub const MAX_SESSION_CHARS: usize = 128;
 pub const MAX_SESSION_TITLE_CHARS: usize = 80;
 /// The longest `chat_title`: the title of the Chat that opened the Tick.
 pub const MAX_CHAT_TITLE_CHARS: usize = 200;
+/// The longest `id` an extension names its browser by.
+const MAX_BROWSER_ID_CHARS: usize = 64;
+/// The longest `name` the user gives a browser, and the longest `product` and `where`.
+const MAX_BROWSER_NAME_CHARS: usize = 40;
+/// The longest `computer`.
+pub const MAX_COMPUTER_CHARS: usize = 64;
+/// The longest `label` of a `show_name`.
+const MAX_BROWSER_LABEL_CHARS: usize = 200;
+/// The most of an extension's `guidance` the host passes on.
+const MAX_GUIDANCE_CHARS: usize = 16_384;
 /// The longest `label` the Tick keeps of the extension's state.
 const MAX_LABEL_CHARS: usize = 120;
 /// The colors of Chrome's tab groups, as the extension names a session's `group_color`.
@@ -40,6 +50,7 @@ pub mod code {
     pub const BUSY: &str = "busy";
     pub const SOCKET: &str = "socket";
     pub const SESSION: &str = "session";
+    pub const PEER: &str = "peer";
 }
 
 /// A refusal: its `code` and the `message` shown for it.
@@ -78,9 +89,52 @@ pub enum FromExtension {
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Hello {
-    pub protocol: u32,
     pub extension_version: String,
     pub catalog: Vec<TickTool>,
+    /// Who the browser is; none from an extension of before this field.
+    #[serde(default)]
+    pub browser: Option<BrowserName>,
+    /// What holds for any Agent that uses the tools, as text for the Agent.
+    #[serde(default)]
+    pub guidance: Option<String>,
+}
+
+/// Who a browser is, as its extension says it.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct BrowserName {
+    /// Made once by the extension for each browser profile.
+    pub id: String,
+    /// The user's own name for it.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// `Chrome`, `Chromium` or `Edge`.
+    pub product: String,
+}
+
+impl Hello {
+    /// The `hello` with its texts within their limits and blank ones left out, or why it is
+    /// malformed.
+    fn checked(mut self) -> Result<Self, String> {
+        if let Some(browser) = &mut self.browser {
+            let length = browser.id.chars().count();
+            if browser.id.trim().is_empty() || length > MAX_BROWSER_ID_CHARS {
+                return Err(format!(
+                    "its browser's id is not one of 1 to {MAX_BROWSER_ID_CHARS} characters"
+                ));
+            }
+            browser.product = text_line(&browser.product, MAX_BROWSER_NAME_CHARS)
+                .ok_or("its browser's product is blank")?;
+            browser.name = browser
+                .name
+                .as_deref()
+                .and_then(|name| text_line(name, MAX_BROWSER_NAME_CHARS));
+        }
+        self.guidance = self
+            .guidance
+            .filter(|guidance| !guidance.trim().is_empty())
+            .map(|guidance| shorten(&guidance, MAX_GUIDANCE_CHARS));
+        Ok(self)
+    }
 }
 
 /// A message from the native host to the extension.
@@ -89,6 +143,9 @@ pub struct Hello {
 pub enum ToExtension<'a> {
     Welcome {
         protocol: u32,
+        /// The computer's name, for the extension to show beside the browser's own.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        computer: Option<&'a str>,
     },
     Refused {
         protocol: u32,
@@ -130,6 +187,16 @@ pub enum ToExtension<'a> {
         session: &'a str,
         tab_id: i64,
     },
+    /// Whether a call of the session waits for the user's answer, and where the user gives it.
+    Waiting {
+        session: &'a str,
+        #[serde(rename = "where", skip_serializing_if = "Option::is_none")]
+        place: Option<&'a str>,
+    },
+    /// The user asks which browser this is: it shows `label` for a few seconds.
+    ShowName {
+        label: &'a str,
+    },
 }
 
 impl ToExtension<'_> {
@@ -155,8 +222,10 @@ pub fn parse_from_extension(message: &[u8]) -> Result<Option<FromExtension>, Ref
         "hello" => {
             check_version("the extension", "this host", &object)?;
             FromExtension::Hello(
-                serde_json::from_value(Value::Object(object))
-                    .map_err(|error| malformed(error.to_string()))?,
+                serde_json::from_value::<Hello>(Value::Object(object))
+                    .map_err(|error| error.to_string())
+                    .and_then(Hello::checked)
+                    .map_err(malformed)?,
             )
         }
         "update" | "result" => {
@@ -209,6 +278,14 @@ pub enum FromTick {
     ShowTab {
         tab_id: i64,
     },
+    /// Whether a call waits for the user's answer, and where the user gives it.
+    Waiting {
+        place: Option<String>,
+    },
+    /// The user asks which browser this is; it may come before `open`.
+    ShowName {
+        label: String,
+    },
 }
 
 /// A message from the native host to a Tick, besides the extension's `update` and `result` it
@@ -216,15 +293,46 @@ pub enum FromTick {
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ToTick<'a> {
+    Browser(&'a BrowserInfo),
     Hello {
         extension_version: &'a str,
         catalog: &'a [TickTool],
+        #[serde(skip_serializing_if = "Option::is_none")]
+        guidance: Option<&'a str>,
     },
     Refused {
         protocol: u32,
         code: &'a str,
         message: &'a str,
     },
+}
+
+/// Who a browser is, as the host tells each Tick that connects.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct BrowserInfo {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<String>,
+    pub extension_version: String,
+}
+
+impl BrowserInfo {
+    /// What people call the browser by: its computer, its product and its own name, those it has.
+    pub fn label(&self) -> String {
+        let parts: Vec<&str> = [&self.computer, &self.product, &self.name]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        if parts.is_empty() {
+            return "Browser".to_owned();
+        }
+        parts.join(" · ")
+    }
 }
 
 impl ToTick<'_> {
@@ -305,6 +413,26 @@ pub fn parse_from_tick(message: &[u8]) -> Result<Option<FromTick>, Refusal> {
             Some(tab_id) => FromTick::ShowTab { tab_id },
             None => return Err(malformed("its tab_id is not a tab's")),
         },
+        "waiting" => FromTick::Waiting {
+            place: match object.get("where") {
+                None => None,
+                Some(place) => match place
+                    .as_str()
+                    .and_then(|place| text_line(place, MAX_BROWSER_NAME_CHARS))
+                {
+                    Some(place) => Some(place),
+                    None => return Err(malformed("its where is not a place")),
+                },
+            },
+        },
+        "show_name" => match object
+            .get("label")
+            .and_then(Value::as_str)
+            .and_then(|label| text_line(label, MAX_BROWSER_LABEL_CHARS))
+        {
+            Some(label) => FromTick::ShowName { label },
+            None => return Err(malformed("its label is not a name")),
+        },
         _ => return Ok(None),
     }))
 }
@@ -314,6 +442,7 @@ pub fn parse_from_tick(message: &[u8]) -> Result<Option<FromTick>, Refusal> {
 /// A message from the native host, as a Tick reads it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum FromHost {
+    Browser(BrowserInfo),
     Hello(HostHello),
     Update(BrowserState),
     Result(CallResult),
@@ -323,11 +452,13 @@ pub enum FromHost {
     },
 }
 
-/// The extension's catalog and version, as the host hands them to a Tick.
+/// The extension's catalog, version and guidance, as the host hands them to a Tick.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct HostHello {
     pub extension_version: String,
     pub catalog: Vec<TickTool>,
+    #[serde(default)]
+    pub guidance: Option<String>,
 }
 
 /// The extension's answer to one `call`.
@@ -379,6 +510,15 @@ pub enum ToHost<'a> {
     ShowTab {
         tab_id: i64,
     },
+    /// Whether a call waits for the user's answer, and where the user gives it.
+    Waiting {
+        #[serde(rename = "where", skip_serializing_if = "Option::is_none")]
+        place: Option<&'a str>,
+    },
+    /// The user asks which browser this is.
+    ShowName {
+        label: &'a str,
+    },
 }
 
 impl ToHost<'_> {
@@ -395,6 +535,9 @@ pub fn parse_from_host(message: &[u8]) -> Result<Option<FromHost>, String> {
     };
     let malformed = |error: serde_json::Error| format!("a malformed {kind:?} message: {error}");
     Ok(Some(match kind.as_str() {
+        "browser" => {
+            FromHost::Browser(serde_json::from_value(Value::Object(object)).map_err(malformed)?)
+        }
         "hello" => {
             FromHost::Hello(serde_json::from_value(Value::Object(object)).map_err(malformed)?)
         }
@@ -535,8 +678,7 @@ impl BrowserState {
         self.label = self
             .label
             .as_deref()
-            .map(|label| one_line(label, MAX_LABEL_CHARS))
-            .filter(|label| !label.is_empty());
+            .and_then(|label| text_line(label, MAX_LABEL_CHARS));
         // A color the browser has no tab group of is no color.
         self.group_color = self
             .group_color
@@ -554,7 +696,12 @@ impl BrowserState {
 /// The Chat title `title` as the relay carries it: on one line, at most [`MAX_CHAT_TITLE_CHARS`],
 /// and none when it is blank.
 pub fn chat_title(title: &str) -> Option<String> {
-    Some(one_line(title, MAX_CHAT_TITLE_CHARS)).filter(|title| !title.is_empty())
+    text_line(title, MAX_CHAT_TITLE_CHARS)
+}
+
+/// `text` on one line within `limit` characters; `None` when it is blank.
+fn text_line(text: &str, limit: usize) -> Option<String> {
+    Some(one_line(text, limit)).filter(|line| !line.is_empty())
 }
 
 /// `text` on one line, its control characters as spaces and without spaces around it, cut to
@@ -684,6 +831,10 @@ mod tests {
         for malformed in [
             &br#"{"type":"hello","protocol":2,"extension_version":"0.2.0","catalog":{}}"#[..],
             br#"{"type":"hello","protocol":2}"#,
+            br#"{"type":"hello","protocol":2,"extension_version":"0.2.0","catalog":[],"browser":{"product":"Chrome"}}"#,
+            br#"{"type":"hello","protocol":2,"extension_version":"0.2.0","catalog":[],"browser":{"id":" ","product":"Chrome"}}"#,
+            br#"{"type":"hello","protocol":2,"extension_version":"0.2.0","catalog":[],"browser":{"id":"b1"}}"#,
+            br#"{"type":"hello","protocol":2,"extension_version":"0.2.0","catalog":[],"guidance":["a"]}"#,
             br#"{"type":"update","state":{}}"#,
             br#"{"type":"update","session":"hosted:a"}"#,
             br#"{"type":"result","session":7,"id":1,"ok":true}"#,
@@ -706,6 +857,9 @@ mod tests {
             br#"{"type":"call","id":1}"#.to_vec(),
             br#"{"type":"show_tab"}"#.to_vec(),
             br#"{"type":"show_tab","tab_id":"4"}"#.to_vec(),
+            br#"{"type":"waiting","where":" "}"#.to_vec(),
+            br#"{"type":"waiting","where":1}"#.to_vec(),
+            br#"{"type":"show_name"}"#.to_vec(),
         ] {
             assert_eq!(
                 parse_from_tick(&malformed).unwrap_err().code,
@@ -716,6 +870,67 @@ mod tests {
         }
         assert!(parse_from_host(br#"{"type":"hello","catalog":[]}"#).is_err());
         assert!(parse_from_host(br#"{"type":"update"}"#).is_err());
+    }
+
+    #[test]
+    fn a_hello_says_who_the_browser_is_and_what_holds_for_an_agent_within_their_limits() {
+        let hello = |browser: Value, guidance: Value| {
+            let hello = json!({
+                "type": "hello", "protocol": 2, "extension_version": "0.2.0", "catalog": [],
+                "browser": browser, "guidance": guidance,
+            });
+            match parse_from_extension(&serde_json::to_vec(&hello).unwrap()).unwrap() {
+                Some(FromExtension::Hello(hello)) => hello,
+                other => panic!("{other:?}"),
+            }
+        };
+        let full = hello(
+            json!({"id": "b1", "name": " My\nwork ", "product": "Chrome"}),
+            json!("Be careful."),
+        );
+        let browser = full.browser.unwrap();
+        assert_eq!(browser.name.as_deref(), Some("My work"));
+        assert_eq!(browser.product, "Chrome");
+        assert_eq!(full.guidance.as_deref(), Some("Be careful."));
+
+        let bare = hello(
+            json!({"id": "b1", "name": " ", "product": "Edge"}),
+            json!(" \n"),
+        );
+        assert_eq!(bare.browser.unwrap().name, None);
+        assert_eq!(bare.guidance, None);
+
+        let long = hello(
+            json!({"id": "b1", "name": "n".repeat(300), "product": "Edge"}),
+            json!("g".repeat(100_000)),
+        );
+        assert_eq!(long.browser.unwrap().name.unwrap().chars().count(), 40);
+        assert_eq!(long.guidance.unwrap().chars().count(), 16_384);
+        // An extension from before these fields.
+        assert_eq!(hello(Value::Null, Value::Null).browser, None);
+    }
+
+    #[test]
+    fn a_browser_is_called_by_its_computer_product_and_name_those_it_has() {
+        let browser = |name: Option<&str>, product: Option<&str>, computer: Option<&str>| {
+            BrowserInfo {
+                id: "b1".into(),
+                name: name.map(str::to_owned),
+                product: product.map(str::to_owned),
+                computer: computer.map(str::to_owned),
+                extension_version: "0.2.0".into(),
+            }
+            .label()
+        };
+        assert_eq!(
+            browser(Some("Work"), Some("Chrome"), Some("macmini2")),
+            "macmini2 · Chrome · Work"
+        );
+        assert_eq!(
+            browser(None, Some("Edge"), Some("macmini2")),
+            "macmini2 · Edge"
+        );
+        assert_eq!(browser(None, None, None), "Browser");
     }
 
     #[test]
@@ -886,7 +1101,13 @@ mod tests {
             json!({"type": "refused", "protocol": 2, "code": "busy", "message": "busy"})
         );
         assert_eq!(
-            json(&ToExtension::Welcome { protocol: PROTOCOL }.to_vec()),
+            json(
+                &ToExtension::Welcome {
+                    protocol: PROTOCOL,
+                    computer: None
+                }
+                .to_vec()
+            ),
             json!({"type": "welcome", "protocol": 2})
         );
         assert_eq!(
@@ -990,11 +1211,58 @@ mod tests {
             ),
             json!({"type": "show_tab", "session": session, "tab_id": 412})
         );
+        for (place, rest) in [
+            (Some("Tickloop Code"), json!({"where": "Tickloop Code"})),
+            (None, json!({})),
+        ] {
+            let mut to_host = rest.clone();
+            to_host["type"] = json!("waiting");
+            assert_eq!(json(&ToHost::Waiting { place }.to_vec()), to_host);
+            assert_eq!(
+                parse_from_tick(&ToHost::Waiting { place }.to_vec()).unwrap(),
+                Some(FromTick::Waiting {
+                    place: place.map(str::to_owned)
+                })
+            );
+            to_host["session"] = json!(session);
+            assert_eq!(
+                json(&ToExtension::Waiting { session, place }.to_vec()),
+                to_host
+            );
+        }
+        let label = "macmini2 · Chrome · Work";
+        assert_eq!(
+            json(&ToExtension::ShowName { label }.to_vec()),
+            json!({"type": "show_name", "label": label})
+        );
+        assert_eq!(
+            parse_from_tick(&ToHost::ShowName { label }.to_vec()).unwrap(),
+            Some(FromTick::ShowName {
+                label: label.into()
+            })
+        );
+        let browser = BrowserInfo {
+            id: "b1".into(),
+            name: Some("Work".into()),
+            product: Some("Chrome".into()),
+            computer: Some("macmini2".into()),
+            extension_version: "0.2.0".into(),
+        };
+        let written = ToTick::Browser(&browser).to_vec();
+        assert_eq!(
+            json(&written),
+            json!({"type": "browser", "id": "b1", "name": "Work", "product": "Chrome", "computer": "macmini2", "extension_version": "0.2.0"})
+        );
+        assert_eq!(
+            parse_from_host(&written).unwrap(),
+            Some(FromHost::Browser(browser))
+        );
         assert_eq!(
             json(
                 &ToTick::Hello {
                     extension_version: "0.2.0",
-                    catalog: &[]
+                    catalog: &[],
+                    guidance: None,
                 }
                 .to_vec()
             ),
