@@ -527,7 +527,8 @@ a use for these browsers:
 - the browser chosen last was on another computer, and none is in use; or
 - the Agent called `browsers` in the last 10 minutes, or the user is choosing among them; or
 - the extension in use on this computer is signed in to an account the Tick has not compared with this computer's yet.
-  It asks once: when the list gives a reason instead of an account, the Tick lets it be.
+  They are compared once the list names this computer's account or says `signed_out`; any other reason leaves the
+  account unknown, and the Tick keeps the list until it is told.
 
 When the connection ends by itself the Tick makes another after 1 second, then after twice as long each time, up to a
 minute; a call of `browsers` tries at once. After `taken_over` it makes none until the Agent calls `browsers` with

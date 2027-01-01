@@ -762,7 +762,7 @@ impl Browser {
     /// What to connect to at the Daemon at `now`, once the sockets of this computer were looked at.
     /// The list is let go when there is no use for it.
     pub fn look_afar(&mut self, now: Instant) -> Vec<Target> {
-        if self.remote.has_answered()
+        if self.remote.has_told_account()
             && let Some(account) = self.uncompared_account().map(str::to_owned)
         {
             self.compared_account = Some(account);
@@ -5176,6 +5176,27 @@ mod tests {
             assert!(same.look_afar(now).is_empty());
             assert!(same.data().get("different_accounts").is_none());
         }
+        // While this computer's account cannot be read, nothing was compared: it is asked for on.
+        for reason in ["unavailable", "sign_in_again"] {
+            let (mut other, _queued) = with_account(json!({"id": "u_2", "name": "Bob"}));
+            assert_eq!(other.look_afar(now), [Target::List]);
+            hear_list(&mut other, &absent(reason), now);
+            assert!(other.look_afar(now).is_empty());
+            assert!(other.holds(LIST), "{reason}");
+            assert!(other.data().get("different_accounts").is_none());
+            other.receive(LIST, &list(&[]), now);
+            assert!(other.look_afar(now).is_empty());
+            assert!(!other.holds(LIST), "{reason}");
+            assert!(other.data()["different_accounts"].is_string(), "{reason}");
+        }
+        let (mut unserved, _queued) = with_account(json!({"id": "u_2", "name": "Bob"}));
+        assert_eq!(unserved.look_afar(now), [Target::List]);
+        unserved.list_unreachable(&Unreachable::Absent, now);
+        assert!(unserved.look_afar(now).is_empty());
+        assert_eq!(
+            unserved.look_afar(now + remote::FIRST_PAUSE),
+            [Target::List]
+        );
         let (mut signed_out, _queued) = with_account(Value::Null);
         assert!(signed_out.look_afar(now).is_empty());
     }
