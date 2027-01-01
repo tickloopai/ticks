@@ -14,14 +14,14 @@ repository = "https://github.com/tickloopai/ticks"
 # which also pins the crossterm patch below. To build against a local checkout, see
 # .cargo/config.toml.example.
 [workspace.dependencies]
-tickloop-platform = { git = "https://github.com/tickloopai/tickloop", rev = "9889cdc82d23a49515f1e97ec5c89a03e6b8cc7e" }
-tickloop-tick-oauth = { git = "https://github.com/tickloopai/tickloop", rev = "9889cdc82d23a49515f1e97ec5c89a03e6b8cc7e" }
-tickloop-tick-oauth-test-server = { git = "https://github.com/tickloopai/tickloop", rev = "9889cdc82d23a49515f1e97ec5c89a03e6b8cc7e" }
-tickloop-tick-packages = { git = "https://github.com/tickloopai/tickloop", rev = "9889cdc82d23a49515f1e97ec5c89a03e6b8cc7e" }
-tickloop-tick-protocol = { git = "https://github.com/tickloopai/tickloop", rev = "9889cdc82d23a49515f1e97ec5c89a03e6b8cc7e" }
-tickloop-tick-relay = { git = "https://github.com/tickloopai/tickloop", rev = "9889cdc82d23a49515f1e97ec5c89a03e6b8cc7e" }
-tickloop-tick-sdk = { git = "https://github.com/tickloopai/tickloop", rev = "9889cdc82d23a49515f1e97ec5c89a03e6b8cc7e" }
-tickloop-ui = { git = "https://github.com/tickloopai/tickloop", rev = "9889cdc82d23a49515f1e97ec5c89a03e6b8cc7e" }
+tickloop-platform = { git = "https://github.com/tickloopai/tickloop", rev = "ba09609db6f992fbdb2219a741edf5d047fdbd27" }
+tickloop-tick-oauth = { git = "https://github.com/tickloopai/tickloop", rev = "ba09609db6f992fbdb2219a741edf5d047fdbd27" }
+tickloop-tick-oauth-test-server = { git = "https://github.com/tickloopai/tickloop", rev = "ba09609db6f992fbdb2219a741edf5d047fdbd27" }
+tickloop-tick-packages = { git = "https://github.com/tickloopai/tickloop", rev = "ba09609db6f992fbdb2219a741edf5d047fdbd27" }
+tickloop-tick-protocol = { git = "https://github.com/tickloopai/tickloop", rev = "ba09609db6f992fbdb2219a741edf5d047fdbd27" }
+tickloop-tick-relay = { git = "https://github.com/tickloopai/tickloop", rev = "ba09609db6f992fbdb2219a741edf5d047fdbd27" }
+tickloop-tick-sdk = { git = "https://github.com/tickloopai/tickloop", rev = "ba09609db6f992fbdb2219a741edf5d047fdbd27" }
+tickloop-ui = { git = "https://github.com/tickloopai/tickloop", rev = "ba09609db6f992fbdb2219a741edf5d047fdbd27" }
 
 # The financial Ticks and the provider interfaces they read, in market/.
 tickloop-tick-command = { path = "market/command" }
@@ -34,7 +34,7 @@ debug = "line-tables-only"
 
 [patch.crates-io]
 # Tickloop's crossterm 0.29 with its Escape parsing fix, vendored at vendor/crossterm there.
-crossterm = { git = "https://github.com/tickloopai/tickloop", rev = "9889cdc82d23a49515f1e97ec5c89a03e6b8cc7e" }
+crossterm = { git = "https://github.com/tickloopai/tickloop", rev = "ba09609db6f992fbdb2219a741edf5d047fdbd27" }
 # Reads no `.env` file for the Longbridge SDK; see vendor/dotenv/README.md.
 dotenv = { path = "vendor/dotenv" }
 
