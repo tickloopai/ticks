@@ -106,7 +106,7 @@ const CHOOSE_AGAIN_HINT: &str = "The browser this Chat uses went away. When one 
 
 /// What the state says once a browser went away that is there the other way: on a socket of this
 /// computer instead of through the Daemon, or the reverse.
-const OTHER_WAY_HINT: &str = "The browser this Chat uses went away, and the same browser is connected another way now, as `browsers` shows. The Tick does not change over by itself, as the tabs of this Chat and a stop by the user stay behind. Tell the user, and call use_browser with its id and label once they want to go on there.";
+const OTHER_WAY_HINT: &str = "The browser this Chat uses went away, and the same browser is connected another way now, as `browsers` shows. The Tick does not change over by itself, as the tabs of this Chat and a stop by the user stay behind. Tell the user, and call use_browser with its id and label once they want to go on there. If the connection of before is back first, the Tick goes on by itself.";
 
 /// The optional request in which Tickloop tells a Tick the title of the Chat that opened it and
 /// whether calls to it wait for the user's approval, after initialization and whenever they change

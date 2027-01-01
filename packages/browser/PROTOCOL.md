@@ -580,7 +580,7 @@ A browser on this computer gets the paths in `args` and opens the files itself.
 
 A Tick uses one browser at a time. When it starts, and while it uses none:
 
-1. the one the user chose last, when it is connected;
+1. the one the user chose last, when it is connected and no copy of it on this computer is too;
 2. or else the only browser connected on this computer;
 3. or else, with none here, the only browser listed by the Daemon, provided its computer has a name;
 4. or else none: the state's `connection` is `choose` and lists them in `browsers`, for the Agent to ask the user.
@@ -618,7 +618,7 @@ user chooses again, and the `hint` says so:
 - the same browser is there the other way. It is then one of the other `browsers`; once the first way is back before the
   user chose, the session goes on there.
 
-For the first 15 seconds the `hint` says to wait a moment, as after a lost connection, and then to tell the user.
+While it waits by itself, the `hint` says for the first 15 seconds to wait a moment, as after a lost connection, and then to tell the user.
 Another browser, also the only one left, is used only when `use_browser` says so. This holds with one browser too.
 
 A browser is named for people by its computer, its product and its own name, those it has, such as
