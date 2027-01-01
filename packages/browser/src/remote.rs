@@ -280,6 +280,15 @@ impl RemoteBrowsers {
         self.absence() != Some(Absence::Connecting)
     }
 
+    /// Whether it is known which account this computer is signed in to, or that it is to none. Any
+    /// other reason for no browsers says nothing of the account.
+    pub fn has_told_account(&self) -> bool {
+        matches!(
+            self.view,
+            View::Present(_) | View::Absent(Absence::SignedOut)
+        )
+    }
+
     pub fn browsers(&self) -> &[BrowserInfo] {
         match &self.view {
             View::Present(browsers) => browsers,

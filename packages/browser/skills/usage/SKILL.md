@@ -11,7 +11,7 @@ description: Open the Browser Tick to read and operate web pages in the user's o
 
 Open it through the `tickloop` Skill's flow: `TickManage` with `action: "open"` and `command: ["tick-browser", "browser"]`. It opens as a protocol Tick by itself, so leave out `protocol`. Each session opens its own; several sessions use the browser at once, each in its own tab group, and see only their own tabs.
 
-It needs no login. Opening it registers the native messaging host for the browsers the user has, and the Tick connects by itself once one runs with the extension installed, usually within seconds.
+A browser on this computer needs no login. One on another computer needs Tickloop signed in here with `/login`, and the extension there signed in to the same account. Opening the Tick registers the native messaging host for the browsers the user has, and the Tick connects by itself once one runs with the extension installed, usually within seconds.
 
 Right after opening it, subscribe to the Tick with `TickManage` (`action: "subscribe"`, its `tick_instance_id`, `frequency: "high"`) unless this Chat already does, whether or not a browser is connected yet, and keep the subscription while you work in the browser: the connection and what the user does in the browser reach you through it.
 
@@ -26,7 +26,7 @@ Then read the state once with `TickRead`, and go by its `connection`.
 | `waiting` | No browser is connected: see "Waiting for the browser" |
 | `choose` | The user must confirm a browser: see "Choosing a browser" |
 | `lost` | The browser in use went away: see "When the browser goes away" |
-| `refused` | Tell the user the `error`, which says what to do |
+| `refused` | Tell the user the `error`, which says what to do. With a `hint`, the user also has to choose again: see "When the browser goes away" |
 
 Once connected, the state has the `browser` in use, the `tabs` in the Agent's group (`active` marks the one it works in), the steps left to the user (`pending`) and the `last_event` the user or the page caused. Its `label` and `group_color` are how the browser shows this session on its tab group: call it by that `label` when you tell the user about its tabs, so they find it.
 
@@ -47,17 +47,18 @@ When `connection` is `waiting`, do not stop and hand the task back:
 
 ## When the browser goes away
 
-When `connection` is `lost`, the browser in use (`browser`) was closed, or the connection to its computer was lost, which is often over in seconds. If its label began with `another computer`, ask the user to choose again, even if that label returns. Otherwise the Tick resumes automatically once it is back.
+When `connection` is `lost`, the browser in use (`browser`) was closed, or the connection to its computer was lost, which is often over in seconds. The Tick goes on by itself only in what is certainly the same browser, connected the same way as before. The `hint` says whether it waits for that or the user has to choose again.
 
 1. Do what needs no browser, or end the turn, subscribed to the Tick. Do not repeat an action, and do not take another browser.
 2. When a `TickUpdate` shows `connected`, read the page before you go on: what you did last may or may not have taken effect.
 3. When it shows `long_wait`, tell the user which browser is gone, and end the turn.
+4. When the `hint` says that the user has to choose again or that the browser is connected another way, tell them that `browser` was lost and which `browsers` are there, and ask. Call `use_browser` only with their answer, also when the label is the same: the tabs and a stop from before do not come along.
 
 ## Choosing a browser
 
-The user decides which browser you work in. The Tick takes the last choice if available, then the only browser on this computer. With none here it can take a single browser on a named computer.
+The user decides which browser you work in. When it opens, the Tick takes the one they chose last if it is connected, or else the only one on this computer, or else, with none here, the only one on another computer if that computer has a name. In every other case they choose.
 
-- When `connection` is `choose`, ask the user which of the `browsers` to use, by their `label`, then call `use_browser` with its `id` and `label`, copied as they are: the user may be asked to allow it, and reads the label there. When they cannot tell them apart, `show_browser` has one show its label in its own window. Two can have the same `id` on two computers: give `show_browser` the `label` too then.
+- When `connection` is `choose`, ask the user which of the `browsers` to use, by their `label`, then call `use_browser` with its `id` and `label`, copied as they are: the user may be asked to allow it, and reads the label there. When they cannot tell them apart, `show_browser` has one show its label in its own window. Two can have the same `id` on two computers: give `show_browser` the `label` too then. When `show_browser` fails with `not_shown`, the user sees no name: call `browsers` again. When two also have the same label (`label_ambiguous`), ask the user to give one of them another name in its extension.
 - One whose `label` begins with `another computer` is not taken again by itself after it went away: when it is back among the `browsers`, ask the user whether to go on in it.
 - When the user wants another browser, or you need to see which there are, `browsers` lists them, those on other computers too (`other_computer`); each `label` begins with the computer's name.
 - When the user wants a browser on another computer, call `browsers` with `other_computers: true`. When it is not listed, the answer's `other_computers` says why: tell the user what to do as it says.

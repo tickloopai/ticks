@@ -527,7 +527,8 @@ a use for these browsers:
 - the browser chosen last was on another computer, and none is in use; or
 - the Agent called `browsers` in the last 10 minutes, or the user is choosing among them; or
 - the extension in use on this computer is signed in to an account the Tick has not compared with this computer's yet.
-  It asks once: when the list gives a reason instead of an account, the Tick lets it be.
+  They are compared once the list names this computer's account or says `signed_out`; any other reason leaves the
+  account unknown, and the Tick keeps the list until it is told.
 
 When the connection ends by itself the Tick makes another after 1 second, then after twice as long each time, up to a
 minute; a call of `browsers` tries at once. After `taken_over` it makes none until the Agent calls `browsers` with
@@ -540,8 +541,9 @@ minute; a call of `browsers` tries at once. After `taken_over` it makes none unt
 ```
 
 The list has one browser with an `id` at a time. A copy of its profile on another computer can take its place there, also
-while the connection is open. The first answer must match the chosen id and computer, including a missing name. Only a later
-`browser` may supply a missing name. On a mismatch, a change of name or its disappearance, the Tick closes the connection, which ends the session there, and waits. It does not show a label there either.
+while the connection is open. Every `browser` on it must therefore name the chosen `id` and computer, or no computer when the chosen one had none.
+On any other, also one that brings a name where there was none, the Tick closes the connection, which ends the session
+there, and the browser in use went away. It does not show a label there either.
 
 The Daemon answers `browser`, or `refused` (code `not_linked`) when that browser is not connected now. From then on it is
 the browser's host: what "Tick ↔ native host" says of the messages and their order holds. The exceptions are:
@@ -578,13 +580,15 @@ A browser on this computer gets the paths in `args` and opens the files itself.
 
 A Tick uses one browser at a time. When it starts, and while it uses none:
 
-1. the one the user chose last, when it is connected;
+1. the one the user chose last, when it is connected and no copy of it on this computer is too;
 2. or else the only browser connected on this computer;
 3. or else, with none here, the only browser listed by the Daemon, provided its computer has a name;
 4. or else none: the state's `connection` is `choose` and lists them in `browsers`, for the Agent to ask the user.
 
 **The same browser** is one with the same `id` that is certainly on the same computer: both are reached through a host on
-this one, or the names of both computers are known and equal. A browser profile copied to another computer, as when the
+this one, or the names of both computers are known and equal. Two hosts on this computer that had one `id` at the same
+time serve two browsers, copies of one profile: from then on the Tick takes neither for the other, and when the one in
+use went, the user chooses again. A browser profile copied to another computer, as when the
 user moves to a new one, keeps the `id`, and the work of a session must not go on there by itself. So a listed browser
 whose computer has another name, or none, is another browser, listed under that name or as on "another computer", and is
 used only when the user chooses it, again each time it went away. This one rule holds for the list, for the browser
@@ -592,9 +596,9 @@ chosen last and for the one that is waited for. The extension learns its compute
 after it starts, so a browser of this computer can be there twice until then.
 
 A browser the Daemon lists that also serves a socket here is
-there once, and is used through its own socket. Only while the Tick uses it through the Daemon already
-does it stay there, until that ends; and when its own host went away for more than 15 seconds while the Daemon has it, the
-session goes on through the Daemon.
+there once, and is used through its own socket, unless the Tick uses it through the Daemon already. The Tick never changes
+from one way to the other by itself: the extension keeps the tabs of a session and the user's stop by the way and the
+session, so a change would lose the tabs and pass over the stop.
 
 It takes the one chosen last as soon as it is connected. Otherwise it decides once every host it found has said who its
 browser is and half a second has passed since the first one, so that it does not take one for the only one because it
@@ -606,8 +610,15 @@ Tickloop's config root, from which a Tick opened later takes it. Changing it in 
 are, so two Chats can use two browsers.
 
 **Once a Tick uses a browser it never goes on in another by itself.** When that browser goes away, `connection` is `lost`
-and names it, and the Tick waits for the same browser, however long that takes; it opens its session there again by itself unless the remote computer had no name. In that case the user must choose again.
-For the first 15 seconds the `hint` says to wait a moment, as after a lost connection, and then to tell the user.
+and names it, and the Tick waits, however long that takes. It opens its session again by itself only in what is certainly
+the same browser, reached the same way as before: through a host on this computer, or through the Daemon. Otherwise the
+user chooses again, and the `hint` says so:
+
+- the browser was on another computer without a name, or a copy with its `id` was connected on this computer beside it; or
+- the same browser is there the other way. It is then one of the other `browsers`; once the first way is back before the
+  user chose, the session goes on there.
+
+While it waits by itself, the `hint` says for the first 15 seconds to wait a moment, as after a lost connection, and then to tell the user.
 Another browser, also the only one left, is used only when `use_browser` says so. This holds with one browser too.
 
 A browser is named for people by its computer, its product and its own name, those it has, such as
@@ -623,8 +634,8 @@ reading is not reviewed, so a page must not be able to talk the Agent into it. W
 | Tool | Arguments | Does |
 | --- | --- | --- |
 | `browsers` | `other_computers`, optional: `true` when the user wants a browser on another computer | lists the connected browsers, each with its `id`, its `label`, whether it is `in_use`, whether it was `last_chosen`, and `other_computer: true` when it is on another one; answers within 5 seconds. When none of this computer is connected, or `other_computers` is `true`, the answer's `other_computers` says why there is none on another computer |
-| `use_browser` | `browser`, an `id`, and `label`, what it is called | uses that browser from now on, and answers once the session is open there. Refused while a call is running, and, with the right label in the error, when `label` is not one that `browsers` gives for that `id` (`data.code` is `label_mismatch`) |
-| `show_browser` | `browser`, an `id`, and `label`, both optional | has that browser, or the one in use, show its label in its own window for a few seconds. Refused when two browsers have that `id` and no `label` says which, with both labels in the error (`data.code` is `label_needed`) |
+| `use_browser` | `browser`, an `id`, and `label`, what it is called | uses that browser from now on, and answers once the session is open there. Refused while a call is running, and, with the right label in the error, when `label` is not one that `browsers` gives for that `id` (`data.code` is `label_mismatch`), and when two copies on this computer have both the `id` and the `label` (`label_ambiguous`): the user gives one another name first |
+| `show_browser` | `browser`, an `id`, and `label`, both optional | has that browser, or the one in use, show its label in its own window for a few seconds. Refused when two browsers have that `id` and no `label` says which, with both labels in the error (`data.code` is `label_needed`). It answers `shown` once the request went out to that very browser, over a connection of its own when it is on another computer, and otherwise fails with `not_shown` |
 
 Until the extension of the browser in use is connected, `tick/describe` offers `status` beside them, a query tool that
 reports the connection, the directory of the local sockets, the native messaging registration and
@@ -637,7 +648,7 @@ reports the connection, the directory of the local sockets, the native messaging
 | `choose` | several are connected and none is in use | `browsers`, as the tool lists them, and a `hint` |
 | `connected` | the session is open | `browser` (`id`, `label`, and `other_computer: true` when it is on another one), `extension_version`, `different_accounts` when the extension on this computer is signed in to another account than Tickloop here, naming both, the session's `tabs`, `pending` and `last_event`, and its `label` and `group_color` when the extension names them |
 | `lost` | the browser in use went away | `browser`, the other `browsers`, and a `hint`; after 15 seconds `long_wait: true`; `other_computers` as above when it was on another computer |
-| `refused` | a host or the Tick refused the other side | `error` |
+| `refused` | a host or the Tick refused the other side | `error`; `browser`, `browsers` and a `hint` when the user has to choose again |
 
 **An outdated extension.** `tick-browser` holds one constant, the extension version it expects (`EXTENSION_VERSION` in
 `src/lib.rs`). When the connected extension's version is older, its parts compared as numbers, the card says so and the
@@ -703,7 +714,8 @@ manifest names the next time the extension connects the port.
   `mutates: true`, so its `wait` needs approval like a click. Splitting such a tool into a reading and an acting tool
   removes the extra approvals; the protocol has no per-action `mutates`.
 - **A browser is known by the `id` and the computer its extension names, and nothing proves them.** Copies of a profile on
-  one computer, or on two of the same name, count as one browser. Between two computers without a name, the Tick does not
+  two computers of the same name count as one browser, and so do copies on one computer that were never connected at the
+  same time while the Tick ran. Between two computers that both have no name, the Tick does not
   notice when a copy takes the place of the browser in use.
 - **A call whose files are too slow is not stopped beside another one.** `stop` ends every call of a session, so the Tick
   then only answers that the outcome is unknown, and the page can still get the files after the Agent was told.

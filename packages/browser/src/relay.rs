@@ -353,7 +353,7 @@ pub struct Identity {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub computer: Option<String>,
-    /// It was never reached through a host on this computer, only through the Daemon.
+    /// It is reached through the Daemon, not through a host on this computer.
     #[serde(default)]
     pub is_remote: bool,
 }
@@ -367,23 +367,11 @@ impl Identity {
         self.id == other.id && (is_here || is_one_computer)
     }
 
-    /// A list update cannot supply a missing computer name. Only the same live connection can.
-    pub fn matches_listing(&self, other: &Self) -> bool {
-        self.id == other.id && self.computer == other.computer
-    }
-
     /// Whether the browser behind a connection, known as this one, is still that when it is said to
-    /// be `now`. Another browser can take its place; only a name that was missing can come.
+    /// be `now`. On another computer any change is another browser's, which took its place: also a
+    /// computer's name that comes where there was none.
     pub fn is_still(&self, now: &Self) -> bool {
-        self.id == now.id && (self.computer.is_none() || self.computer == now.computer)
-    }
-
-    /// Takes over what is known of the same browser from `other`.
-    pub fn learn(&mut self, other: &Self) {
-        if self.computer.is_none() {
-            self.computer.clone_from(&other.computer);
-        }
-        self.is_remote &= other.is_remote;
+        self == now || self.is_same(now)
     }
 }
 

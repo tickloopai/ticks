@@ -26,7 +26,7 @@ use crate::{
     EXTENSION_STORE_URL, registration,
     relay::Tab,
     remote::Absence,
-    tick::{Browser, Connection, Notice, Setup},
+    tick::{Browser, Comeback, Connection, Notice, Setup},
     work::Mark,
 };
 
@@ -44,8 +44,6 @@ pub struct View {
     pub help: bool,
     /// Whether the user is in the card, where its keys are worth showing.
     pub focused: bool,
-    /// Whether the user asked the extension to stop while it stays connected.
-    pub stopped: bool,
     /// The rows the host was last told the content needs.
     pub told_rows: Option<u16>,
     /// The tabs the card lists, from the top: each one's row of the terminal and its id.
@@ -72,7 +70,6 @@ impl Default for View {
         Self {
             help: false,
             focused: !runtime::in_instance() || tick_market::terminal::has_focus(),
-            stopped: false,
             told_rows: None,
             tab_rows: Vec::new(),
         }
@@ -253,18 +250,18 @@ fn draw(
         }
         keys.join("  ")
     };
-    let lead = match (browser.notice(now), view.stopped, zh) {
-        (Some(Notice::TabGone), _, true) => "这个标签页已关闭",
-        (Some(Notice::TabGone), _, false) => "That tab is closed",
-        (Some(Notice::TabNotShown), _, true) => "浏览器没有显示它",
-        (Some(Notice::TabNotShown), _, false) => "The browser did not show it",
-        (None, true, true) => "已请求停止",
-        (None, true, false) => "Stop sent",
+    let lead = match (browser.notice(now), zh) {
+        (Some(Notice::TabGone), true) => "这个标签页已关闭",
+        (Some(Notice::TabGone), false) => "That tab is closed",
+        (Some(Notice::TabNotShown), true) => "浏览器没有显示它",
+        (Some(Notice::TabNotShown), false) => "The browser did not show it",
+        (Some(Notice::StopSent), true) => "已请求停止",
+        (Some(Notice::StopSent), false) => "Stop sent",
         // Which one it is matters once there are others, or when it is not in front of the user.
-        (None, false, _) if connected && (browser.is_remote() || browser.browsers().len() > 1) => {
+        (None, _) if connected && (browser.is_remote() || browser.browsers().len() > 1) => {
             browser.label().unwrap_or_default()
         }
-        (None, false, _) => "",
+        (None, _) => "",
     };
     runtime::draw_bottom_edge(
         frame,
@@ -335,14 +332,28 @@ fn choose_text(browser: &Browser, zh: bool) -> String {
 /// What the card says once the browser in use went away.
 fn lost_text(browser: &Browser, zh: bool) -> String {
     let label = browser.label().unwrap_or_default();
-    let others = browser.other_browsers().len();
-    let mut lines = vec![match (browser.has_unnamed_computer(), zh) {
-        (true, true) => format!("{label} 已断开。电脑没有名称，请告诉 Agent 重新选择浏览器。"),
-        (true, false) => format!(
-            "{label} went away. The computer had no name. Choose a browser again with the Agent."
+    let comeback = browser.comeback();
+    let mut others = browser.other_browsers().len();
+    if comeback == Comeback::OtherWay {
+        others -= 1;
+    }
+    let mut lines = vec![match (comeback, zh) {
+        (Comeback::Uncertain, true) => {
+            format!("{label} 已断开。再连上时认不准是不是它，请告诉 Agent 重新选择浏览器。")
+        }
+        (Comeback::Uncertain, false) => format!(
+            "{label} went away. It cannot be told for certain when it is back. Choose a browser again with the Agent."
         ),
-        (false, true) => format!("{label} 已断开。重新打开它，本会话会自动接上。"),
-        (false, false) => {
+        (Comeback::OtherWay, true) => {
+            format!("{label} 已断开，但它还有另一种连接方式。要接着用它，告诉 Agent。")
+        }
+        (Comeback::OtherWay, false) => {
+            format!(
+                "{label} went away and is connected another way. Tell the Agent to go on there."
+            )
+        }
+        (Comeback::ByItself, true) => format!("{label} 已断开。重新打开它，本会话会自动接上。"),
+        (Comeback::ByItself, false) => {
             format!("{label} went away. Open it again and this session goes on in it.")
         }
     }];
@@ -862,7 +873,6 @@ mod tests {
         View {
             help: false,
             focused,
-            stopped: false,
             told_rows: None,
             tab_rows: Vec::new(),
         }
@@ -1291,7 +1301,7 @@ mod tests {
         }
         assert_eq!(listed(&browser, &mut view, 6), [7, 8, 9]);
         // When the work ends, the rows stay but for the current tab, which takes one.
-        browser.stop();
+        browser.stop(Instant::now());
         assert_eq!(listed(&browser, &mut view, 6), [7, 8, 5]);
 
         // One that is in view already changes nothing.
@@ -1371,6 +1381,26 @@ mod tests {
     }
 
     #[test]
+    fn a_browser_that_went_and_is_there_another_way_is_said_to_be_chosen_again() {
+        let now = Instant::now();
+        let mut browser = with(json!([]), json!([]));
+        let work = json!({"id": "id-Work", "name": "Work", "product": "Chrome", "computer": "mini", "extension_version": "0.2.0"});
+        hear_list(
+            &mut browser,
+            &json!({"type": "browsers", "browsers": [work]}),
+        );
+        browser.unlink(1, now);
+        let (zh, en) = (lost_text(&browser, true), lost_text(&browser, false));
+        assert!(
+            zh.contains("另一种连接方式") && !zh.contains("自动接上"),
+            "{zh}"
+        );
+        assert!(en.contains("connected another way"), "{en}");
+        // It is not one of the others.
+        assert!(!en.contains("Others connected"), "{en}");
+    }
+
+    #[test]
     fn a_silent_host_is_still_identifying_its_browser() {
         let mut browser = browser();
         let (outbound, _queued) = mpsc::unbounded_channel();
@@ -1442,6 +1472,21 @@ mod tests {
             60,
             &["┌ ● Connected ", " studio · Chrome · Work "],
         );
+        // A stop is said in place of the name only for a moment.
+        browser.stop(now);
+        let at = |browser: &Browser, now: Instant| {
+            let mut terminal = Terminal::new(TestBackend::new(60, 8)).unwrap();
+            terminal
+                .draw(|frame| {
+                    draw(frame, browser, &view(true), &settings(true), now);
+                })
+                .unwrap();
+            terminal.backend().to_string()
+        };
+        assert!(at(&browser, now).contains("Stop sent"));
+        let later = at(&browser, now + std::time::Duration::from_secs(60));
+        assert!(later.contains("studio · Chrome · Work"), "{later}");
+        assert!(!later.contains("Stop sent"), "{later}");
         // The list still has it for a moment, and it is not one of the others.
         browser.unlink(DESK, now);
         let lost = screen(&browser, 40, 8, true);
