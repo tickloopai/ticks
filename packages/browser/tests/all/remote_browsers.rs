@@ -9,6 +9,7 @@ use std::{
 };
 
 use serde_json::{Value, json};
+use tick_browser::EXTENSION_VERSION;
 use tick_relay::{ServedSocket, frame, peer, remote_browsers_directory, serve_remote_browsers};
 use tokio::{runtime::Runtime, sync::mpsc};
 
@@ -193,7 +194,7 @@ impl Drop for Home {
 }
 
 fn listed(id: &str, computer: &str, name: &str) -> Value {
-    json!({"id": id, "name": name, "product": "Chrome", "computer": computer, "extension_version": "0.2.0"})
+    json!({"id": id, "name": name, "product": "Chrome", "computer": computer, "extension_version": EXTENSION_VERSION})
 }
 
 fn list(browsers: &[Value]) -> Value {

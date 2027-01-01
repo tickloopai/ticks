@@ -36,7 +36,7 @@ pub const DEVELOPMENT_INSTALL: &str = "chrome://extensions (turn on Developer mo
 /// The version of the extension this Tick expects, the one built with the tools and messages it
 /// knows. An older one goes on working and is called outdated. tickloop-cloud's chain suite compares
 /// it, as `status` reports it, with the extension it builds.
-pub const EXTENSION_VERSION: &str = "0.2.0";
+pub const EXTENSION_VERSION: &str = "0.4.8";
 
 /// Whether `version` is an extension version older than [`EXTENSION_VERSION`]. What is no version,
 /// as Chrome defines one, is not called outdated.
@@ -75,7 +75,7 @@ mod tests {
     #[test]
     fn only_an_older_version_is_outdated() {
         assert!(!is_outdated(EXTENSION_VERSION));
-        for older in ["0.1.9", "0.1", "0.1.99.5", "0"] {
+        for older in ["0.4.7", "0.4", "0.3.99.5", "0"] {
             assert!(is_outdated(older), "{older}");
         }
         for current in [

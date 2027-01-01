@@ -18,7 +18,7 @@ use crossterm::{
 };
 use futures_util::{Stream, StreamExt};
 use ratatui::{Terminal, backend::Backend, layout::Size};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 use tick_market::{
     config::Settings,
@@ -31,7 +31,7 @@ use tick_provider::error::{Error, Result};
 use tick_relay::frame;
 use tick_sdk::stream::{InboundFrame, RpcError, TickStream, ToolRequest};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::AsyncWriteExt,
     net::{
         UnixStream,
         unix::{OwnedReadHalf, OwnedWriteHalf},
@@ -2149,84 +2149,11 @@ pub fn status_report(setup: &Setup) -> Value {
     })
 }
 
-#[derive(Deserialize)]
-struct WakeState {
-    connection: String,
-    browser: Option<Value>,
-    last_event: Option<String>,
-    #[serde(default)]
-    pending: Vec<relay::Pending>,
-}
-
-impl WakeState {
-    fn can_skip(&self, previous: &Self) -> bool {
-        self.connection == Connection::CONNECTED
-            && self.connection == previous.connection
-            && self.browser == previous.browser
-            && self.last_event == previous.last_event
-            // Adding a user step is the Agent's own call. Older extensions can also add approvals.
-            && previous.pending.iter().all(|step| self.pending.contains(step))
-            && self.pending.iter().all(|step| step.kind == "user_step" || previous.pending.contains(step))
-    }
-}
-
-// The SDK answers reads from its latest publication. Filter only the notifications leaving
-// its single update slot, after coalescing, so a quiet tab change cannot swallow a user event.
-async fn write_to_host(output: tokio::io::DuplexStream) -> std::io::Result<()> {
-    #[derive(Deserialize)]
-    struct Frame {
-        // Only tick/update has params. Skip response bodies, including screenshots.
-        params: Option<Update>,
-    }
-
-    #[derive(Deserialize)]
-    struct Update {
-        data: WakeState,
-    }
-
-    let mut reader = BufReader::new(output);
-    let mut host = tokio::io::stdout();
-    let mut line = Vec::new();
-    let mut previous = None;
-    loop {
-        line.clear();
-        if reader.read_until(b'\n', &mut line).await? == 0 {
-            return Ok(());
-        }
-        if let Some(update) = serde_json::from_slice::<Frame>(&line)?.params {
-            let is_quiet = previous
-                .as_ref()
-                .is_some_and(|before| update.data.can_skip(before));
-            previous = Some(update.data);
-            if is_quiet {
-                continue;
-            }
-        }
-        host.write_all(&line).await?;
-        host.flush().await?;
-    }
-}
-
 /// Runs the Browser Tick for its session, connecting to the sockets in `socket_directory`: in the
 /// terminal its host gave it when hosted, or in this terminal.
 pub async fn run(settings: &Settings, size: Option<Size>, socket_directory: PathBuf) -> Result<()> {
     let catalog = Catalog::default();
-    let (mut updates, output) = if runtime::in_instance() {
-        let instance =
-            std::env::var(tick_protocol::INSTANCE_ID_ENV).map_err(std::io::Error::other)?;
-        if !tick_protocol::is_launched_instance_id(&instance) {
-            return Err(Error::usage(
-                "TICKLOOP_INSTANCE_ID needs a complete hosted: instance identity",
-            ));
-        }
-        let (reader, writer) = tokio::io::duplex(tick_protocol::MAX_UPDATE_BYTES);
-        (
-            TickStream::duplex(catalog.clone(), tokio::io::stdin(), writer),
-            Some(tokio::spawn(write_to_host(reader))),
-        )
-    } else {
-        (TickStream::from_process(catalog.clone())?, None)
-    };
+    let mut updates = TickStream::from_process(catalog.clone())?;
     let registration = match (std::env::home_dir(), registration::current_executable()) {
         (Some(home), Ok(executable)) => Ok(registration::register(&home, &executable)),
         (None, _) => Err("this user has no home directory".to_owned()),
@@ -2267,9 +2194,6 @@ pub async fn run(settings: &Settings, size: Option<Size>, socket_directory: Path
         .await
     };
     updates.close().await;
-    if let Some(output) = output {
-        output.await.map_err(std::io::Error::other)??;
-    }
     result
 }
 
@@ -2294,7 +2218,8 @@ async fn run_live<
     frames.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut dirty = true;
     let mut redraw_at = None;
-    publish(updates, &browser)?;
+    let mut published = Value::Null;
+    publish(updates, &mut published, browser.data())?;
     loop {
         let deadline = browser.next_deadline();
         let look_at = browser.next_look();
@@ -2420,7 +2345,7 @@ async fn run_live<
             }
         }
         connections.keep(|generation| browser.holds(generation));
-        publish(updates, &browser)?;
+        publish(updates, &mut published, browser.data())?;
     }
     if dirty {
         view::render(terminal, &browser, &mut view, settings, Instant::now())?;
@@ -2523,16 +2448,58 @@ fn chat_request(line: &InboundFrame) -> Option<(Value, std::result::Result<ChatN
     ))
 }
 
-/// Publishes the Tick's state. The state is bounded, but should it still be too large to send, the
-/// connection alone goes out instead, so nothing the extension sends can end the Tick.
-fn publish(updates: &mut TickStream, browser: &Browser) -> Result<()> {
-    if updates.publish(browser.data()).is_err() {
-        updates.publish(json!({
-            "connection": browser.connection().name(),
-            "error": "the Tick's state is too large to report",
-        }))?;
+/// Publishes `data`, the Tick's state, and keeps it in `published`, the state last published. The
+/// state is bounded, but should it still be too large to send, the connection alone goes out
+/// instead, so nothing the extension sends can end the Tick.
+fn publish(updates: &mut TickStream, published: &mut Value, data: Value) -> Result<()> {
+    if data == *published {
+        return Ok(());
     }
+    *published = if send_state(updates, published, &data).is_ok() {
+        data
+    } else {
+        let short = json!({
+            "connection": data["connection"],
+            "error": "the Tick's state is too large to report",
+        });
+        send_state(updates, published, &short)?;
+        short
+    };
     Ok(())
+}
+
+fn send_state(updates: &mut TickStream, published: &Value, data: &Value) -> std::io::Result<()> {
+    if is_quiet(published, data) {
+        updates.replace_state(data.clone())
+    } else {
+        updates.publish(data.clone())
+    }
+}
+
+/// Whether `data` differs from the state `published` only in what the Agent did itself or need not
+/// wake for, such as the tabs. Every other change reaches an Agent that waits for the Tick.
+fn is_quiet(published: &Value, data: &Value) -> bool {
+    const WAKING: [&str; 5] = [
+        "connection",
+        "browser",
+        "extension_outdated",
+        "different_accounts",
+        "last_event",
+    ];
+    fn steps(state: &Value) -> &[Value] {
+        state["pending"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+    let (before, now) = (steps(published), steps(data));
+    data["connection"] == Connection::CONNECTED
+        && WAKING.iter().all(|&key| data[key] == published[key])
+        && before.iter().all(|step| now.contains(step))
+        // Adding a user step is the Agent's own call. Older extensions can also add approvals.
+        && now
+            .iter()
+            .all(|step| step["kind"] == "user_step" || before.contains(step))
 }
 
 /// Does what `key` does in the card, whether the user is in it or only looks at it, since the Agent
@@ -2648,7 +2615,7 @@ mod tests {
     fn who(id: &str) -> Vec<u8> {
         serde_json::to_vec(&json!({
             "type": "browser", "id": id, "name": id, "product": "Chrome", "computer": "mini",
-            "extension_version": "0.2.0",
+            "extension_version": EXTENSION_VERSION,
         }))
         .unwrap()
     }
@@ -2690,7 +2657,7 @@ mod tests {
             .collect();
         serde_json::to_vec(&json!({
             "type": "hello",
-            "extension_version": "0.2.0",
+            "extension_version": EXTENSION_VERSION,
             "catalog": catalog,
         }))
         .unwrap()
@@ -2818,7 +2785,7 @@ mod tests {
         assert_ne!(served.revision, waiting.revision);
         let data = browser.data();
         assert_eq!(data["connection"], "connected");
-        assert_eq!(data["extension_version"], "0.2.0");
+        assert_eq!(data["extension_version"], EXTENSION_VERSION);
         assert_eq!(
             data["browser"],
             json!({"id": "work", "label": "mini · Chrome · work"})
@@ -3327,7 +3294,7 @@ mod tests {
         let now = Instant::now();
         let alike = |id: &str| {
             serde_json::to_vec(
-                &json!({"type": "browser", "id": id, "product": "Chrome", "extension_version": "0.2.0"}),
+                &json!({"type": "browser", "id": id, "product": "Chrome", "extension_version": EXTENSION_VERSION}),
             )
             .unwrap()
         };
@@ -4099,6 +4066,103 @@ mod tests {
         );
     }
 
+    /// What the Tick published of `states`, one after the other: the updates it sent and the state a
+    /// read then has.
+    fn updates_of(states: &[Value]) -> (Vec<Value>, Value) {
+        let mut stream = TickStream::in_memory(Catalog::default());
+        let mut published = Value::Null;
+        for state in states {
+            publish(&mut stream, &mut published, state.clone()).unwrap();
+        }
+        (stream.records().all(), published)
+    }
+
+    #[test]
+    fn what_the_agent_did_itself_is_published_without_an_update_and_leaves_no_gap() {
+        let (mut browser, _, _queued) = connected();
+        let now = Instant::now();
+        let step = json!({"id": "s1", "kind": "user_step", "summary": "Pay", "tab_id": 4});
+        let mut states = vec![browser.data()];
+        for state in [
+            json!({"tabs": [home_tab("Checkout")]}),
+            json!({"tabs": [home_tab("Checkout")], "label": "Shop", "group_color": "green"}),
+            json!({"tabs": [home_tab("Checkout")], "pending": [step]}),
+        ] {
+            browser.receive(1, &encoded(&json!({"type": "update", "state": state})), now);
+            states.push(browser.data());
+        }
+        let (updates, read) = updates_of(&states);
+        assert_eq!(updates.len(), 1, "{updates:?}");
+        assert_eq!(read["pending"], json!([step]));
+
+        // The user acted: the next update follows the first one.
+        let acted = json!({"type": "update", "state": {
+            "tabs": [home_tab("Paid")], "pending": [step], "last_event": "At 14:03:22 the user acted in tab 4",
+        }});
+        browser.receive(1, &encoded(&acted), now);
+        states.push(browser.data());
+        let (updates, read) = updates_of(&states);
+        assert_eq!(updates.len(), 2, "{updates:?}");
+        assert_eq!(updates[1]["seq"], 2);
+        assert_eq!(updates[1]["data"], read);
+    }
+
+    #[test]
+    fn what_the_agent_has_to_hear_of_sends_an_update() {
+        let connected = json!({
+            "connection": "connected", "browser": {"id": "work", "label": "Work"}, "tabs": [],
+            "pending": [{"id": "s1", "kind": "user_step", "summary": "Pay"}],
+        });
+        for (key, value) in [
+            ("connection", json!("lost")),
+            ("browser", json!({"id": "home", "label": "Home"})),
+            ("extension_outdated", json!("It is outdated.")),
+            (
+                "different_accounts",
+                json!("They are signed in to two accounts."),
+            ),
+            ("last_event", json!("At 14:03:22 the user closed tab 4")),
+            ("pending", json!([])),
+            (
+                "pending",
+                json!([{"id": "s1", "kind": "user_step", "summary": "Pay the rest"}]),
+            ),
+            (
+                "pending",
+                json!([{"id": "s1", "kind": "user_step", "summary": "Pay"}, {"id": "a1", "kind": "approval", "summary": "Click"}]),
+            ),
+        ] {
+            let mut changed = connected.clone();
+            changed[key] = value;
+            // Both ways: what the state no longer says is news too.
+            for states in [
+                [connected.clone(), changed.clone()],
+                [changed.clone(), connected.clone()],
+            ] {
+                let is_step_added = key == "pending" && states[0]["pending"] == json!([]);
+                let (updates, _) = updates_of(&states);
+                assert_eq!(
+                    updates.len(),
+                    if is_step_added { 1 } else { 2 },
+                    "{states:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_state_too_large_to_send_is_published_as_the_connection_alone() {
+        let large = json!({
+            "connection": "connected",
+            "tabs": ["x".repeat(tick_protocol::MAX_UPDATE_BYTES)],
+        });
+        let (updates, read) = updates_of(&[large.clone(), large]);
+        assert_eq!(updates.len(), 1);
+        assert_eq!(read["connection"], "connected");
+        assert!(read["error"].as_str().unwrap().contains("too large"));
+        assert_eq!(updates[0]["data"], read);
+    }
+
     /// The connection that lists the browsers on other computers.
     const LIST: u64 = 100;
 
@@ -4108,7 +4172,7 @@ mod tests {
 
     /// The browser `id` of a profile called `name` on `computer`, as the Daemon lists it.
     fn listed(id: &str, computer: &str, name: &str) -> Value {
-        json!({"id": id, "name": name, "product": "Chrome", "computer": computer, "extension_version": "0.2.0"})
+        json!({"id": id, "name": name, "product": "Chrome", "computer": computer, "extension_version": EXTENSION_VERSION})
     }
 
     /// A browser on the computer `studio`, called `studio · Chrome · desk`.
@@ -4895,7 +4959,7 @@ mod tests {
             })
         };
         encoded(&json!({
-            "type": "hello", "extension_version": "0.4.0",
+            "type": "hello", "extension_version": EXTENSION_VERSION,
             "catalog": [
                 tool("upload_file", json!({"ref": {"type": "string"}, "paths": {"type": "array"}})),
                 tool("fetch_download", json!({"download_id": {"type": "integer"}, "name": {"type": "string"}})),
@@ -5226,7 +5290,7 @@ mod tests {
             let (mut browser, _) = browser();
             let (outbound, queued) = mpsc::unbounded_channel();
             browser.link(Way::Local(1), 1, outbound);
-            let who = json!({"type": "browser", "id": "work", "product": "Chrome", "extension_version": "0.2.0", "account": account});
+            let who = json!({"type": "browser", "id": "work", "product": "Chrome", "extension_version": EXTENSION_VERSION, "account": account});
             browser.receive(1, &encoded(&who), now);
             browser.expire(now + SETTLE_TIME);
             browser.receive(1, &hello(&[("read_page", false)]), now);

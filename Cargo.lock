@@ -496,7 +496,7 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 [[package]]
 name = "crossterm"
 version = "0.29.0"
-source = "git+https://github.com/tickloopai/tickloop?rev=9e9bf48fa60a68babc1c9c94954061e3ec1c4f18#9e9bf48fa60a68babc1c9c94954061e3ec1c4f18"
+source = "git+https://github.com/tickloopai/tickloop?rev=0f3dd6409f9090094ab61c61da67963d0fd52b6f#0f3dd6409f9090094ab61c61da67963d0fd52b6f"
 dependencies = [
  "bitflags 2.13.2",
  "crossterm_winapi",
@@ -1336,7 +1336,7 @@ dependencies = [
  "libc",
  "percent-encoding",
  "pin-project-lite",
- "socket2 0.6.5",
+ "socket2 0.5.10",
  "tokio",
  "tower-service",
  "tracing",
@@ -2527,7 +2527,7 @@ dependencies = [
  "quinn-udp",
  "rustc-hash",
  "rustls 0.23.44",
- "socket2 0.6.5",
+ "socket2 0.5.10",
  "thiserror 2.0.20",
  "tokio",
  "tracing",
@@ -2565,7 +2565,7 @@ dependencies = [
  "cfg_aliases",
  "libc",
  "once_cell",
- "socket2 0.6.5",
+ "socket2 0.5.10",
  "tracing",
  "windows-sys 0.61.2",
 ]
@@ -3744,7 +3744,7 @@ dependencies = [
 [[package]]
 name = "tickloop-brand"
 version = "0.3.23"
-source = "git+https://github.com/tickloopai/tickloop?rev=9e9bf48fa60a68babc1c9c94954061e3ec1c4f18#9e9bf48fa60a68babc1c9c94954061e3ec1c4f18"
+source = "git+https://github.com/tickloopai/tickloop?rev=0f3dd6409f9090094ab61c61da67963d0fd52b6f#0f3dd6409f9090094ab61c61da67963d0fd52b6f"
 dependencies = [
  "regex",
  "serde_json",
@@ -3753,7 +3753,7 @@ dependencies = [
 [[package]]
 name = "tickloop-ids"
 version = "0.3.23"
-source = "git+https://github.com/tickloopai/tickloop?rev=9e9bf48fa60a68babc1c9c94954061e3ec1c4f18#9e9bf48fa60a68babc1c9c94954061e3ec1c4f18"
+source = "git+https://github.com/tickloopai/tickloop?rev=0f3dd6409f9090094ab61c61da67963d0fd52b6f#0f3dd6409f9090094ab61c61da67963d0fd52b6f"
 dependencies = [
  "serde",
  "uuid",
@@ -3762,7 +3762,7 @@ dependencies = [
 [[package]]
 name = "tickloop-platform"
 version = "0.3.23"
-source = "git+https://github.com/tickloopai/tickloop?rev=9e9bf48fa60a68babc1c9c94954061e3ec1c4f18#9e9bf48fa60a68babc1c9c94954061e3ec1c4f18"
+source = "git+https://github.com/tickloopai/tickloop?rev=0f3dd6409f9090094ab61c61da67963d0fd52b6f#0f3dd6409f9090094ab61c61da67963d0fd52b6f"
 dependencies = [
  "libc",
  "serde",
@@ -3900,7 +3900,7 @@ dependencies = [
 [[package]]
 name = "tickloop-tick-oauth"
 version = "0.3.23"
-source = "git+https://github.com/tickloopai/tickloop?rev=9e9bf48fa60a68babc1c9c94954061e3ec1c4f18#9e9bf48fa60a68babc1c9c94954061e3ec1c4f18"
+source = "git+https://github.com/tickloopai/tickloop?rev=0f3dd6409f9090094ab61c61da67963d0fd52b6f#0f3dd6409f9090094ab61c61da67963d0fd52b6f"
 dependencies = [
  "async-trait",
  "reqwest 0.12.28",
@@ -3914,7 +3914,7 @@ dependencies = [
 [[package]]
 name = "tickloop-tick-oauth-test-server"
 version = "0.3.23"
-source = "git+https://github.com/tickloopai/tickloop?rev=9e9bf48fa60a68babc1c9c94954061e3ec1c4f18#9e9bf48fa60a68babc1c9c94954061e3ec1c4f18"
+source = "git+https://github.com/tickloopai/tickloop?rev=0f3dd6409f9090094ab61c61da67963d0fd52b6f#0f3dd6409f9090094ab61c61da67963d0fd52b6f"
 dependencies = [
  "base64 0.22.1",
  "ring",
@@ -3926,7 +3926,7 @@ dependencies = [
 [[package]]
 name = "tickloop-tick-packages"
 version = "0.3.23"
-source = "git+https://github.com/tickloopai/tickloop?rev=9e9bf48fa60a68babc1c9c94954061e3ec1c4f18#9e9bf48fa60a68babc1c9c94954061e3ec1c4f18"
+source = "git+https://github.com/tickloopai/tickloop?rev=0f3dd6409f9090094ab61c61da67963d0fd52b6f#0f3dd6409f9090094ab61c61da67963d0fd52b6f"
 dependencies = [
  "async-trait",
  "flate2",
@@ -3947,7 +3947,7 @@ dependencies = [
 [[package]]
 name = "tickloop-tick-protocol"
 version = "0.3.23"
-source = "git+https://github.com/tickloopai/tickloop?rev=9e9bf48fa60a68babc1c9c94954061e3ec1c4f18#9e9bf48fa60a68babc1c9c94954061e3ec1c4f18"
+source = "git+https://github.com/tickloopai/tickloop?rev=0f3dd6409f9090094ab61c61da67963d0fd52b6f#0f3dd6409f9090094ab61c61da67963d0fd52b6f"
 dependencies = [
  "jsonschema",
  "serde",
@@ -3974,7 +3974,7 @@ dependencies = [
 [[package]]
 name = "tickloop-tick-relay"
 version = "0.3.23"
-source = "git+https://github.com/tickloopai/tickloop?rev=9e9bf48fa60a68babc1c9c94954061e3ec1c4f18#9e9bf48fa60a68babc1c9c94954061e3ec1c4f18"
+source = "git+https://github.com/tickloopai/tickloop?rev=0f3dd6409f9090094ab61c61da67963d0fd52b6f#0f3dd6409f9090094ab61c61da67963d0fd52b6f"
 dependencies = [
  "sha2",
  "tickloop-platform",
@@ -3985,7 +3985,7 @@ dependencies = [
 [[package]]
 name = "tickloop-tick-sdk"
 version = "0.3.23"
-source = "git+https://github.com/tickloopai/tickloop?rev=9e9bf48fa60a68babc1c9c94954061e3ec1c4f18#9e9bf48fa60a68babc1c9c94954061e3ec1c4f18"
+source = "git+https://github.com/tickloopai/tickloop?rev=0f3dd6409f9090094ab61c61da67963d0fd52b6f#0f3dd6409f9090094ab61c61da67963d0fd52b6f"
 dependencies = [
  "futures-util",
  "schemars",
@@ -4031,7 +4031,7 @@ dependencies = [
 [[package]]
 name = "tickloop-ui"
 version = "0.3.23"
-source = "git+https://github.com/tickloopai/tickloop?rev=9e9bf48fa60a68babc1c9c94954061e3ec1c4f18#9e9bf48fa60a68babc1c9c94954061e3ec1c4f18"
+source = "git+https://github.com/tickloopai/tickloop?rev=0f3dd6409f9090094ab61c61da67963d0fd52b6f#0f3dd6409f9090094ab61c61da67963d0fd52b6f"
 dependencies = [
  "pulldown-cmark",
  "ratatui",
