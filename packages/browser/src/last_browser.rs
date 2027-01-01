@@ -6,26 +6,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde::{Deserialize, Serialize};
-
 use crate::{PACKAGE, relay::Identity};
 
 const FILE_NAME: &str = "last-browser.json";
-
-#[derive(Deserialize, Serialize)]
-struct Choice {
-    #[serde(flatten)]
-    browser: Identity,
-    /// It was on another computer when it was chosen.
-    #[serde(default)]
-    is_remote: bool,
-}
 
 #[derive(Default)]
 pub struct LastBrowser {
     /// None when the user has no config root.
     file: Option<PathBuf>,
-    choice: Option<Choice>,
+    choice: Option<Identity>,
 }
 
 impl LastBrowser {
@@ -40,7 +29,7 @@ impl LastBrowser {
     }
 
     pub fn browser(&self) -> Option<&Identity> {
-        self.choice.as_ref().map(|choice| &choice.browser)
+        self.choice.as_ref()
     }
 
     /// Whether the browser was on another computer, where it is looked for again.
@@ -49,11 +38,8 @@ impl LastBrowser {
     }
 
     /// Takes `browser` as the user's choice. It holds for this Tick also when it cannot be written.
-    pub fn choose(&mut self, browser: &Identity, is_remote: bool) -> io::Result<()> {
-        let choice = &*self.choice.insert(Choice {
-            browser: browser.clone(),
-            is_remote,
-        });
+    pub fn choose(&mut self, browser: &Identity) -> io::Result<()> {
+        let choice = &*self.choice.insert(browser.clone());
         let file = self
             .file
             .as_deref()
@@ -74,10 +60,11 @@ impl LastBrowser {
 mod tests {
     use super::*;
 
-    fn browser(id: &str, computer: Option<&str>) -> Identity {
+    fn browser(id: &str, computer: Option<&str>, is_remote: bool) -> Identity {
         Identity {
             id: id.to_owned(),
             computer: computer.map(str::to_owned),
+            is_remote,
         }
     }
 
@@ -89,10 +76,10 @@ mod tests {
         assert_eq!(last.browser(), None);
         // Looking writes nothing.
         assert!(!root.exists());
-        last.choose(&browser("b1", None), false).unwrap();
+        last.choose(&browser("b1", None, false)).unwrap();
         assert!(!LastBrowser::load(Some(&root)).is_remote());
-        let chosen = browser("b2", Some("studio"));
-        last.choose(&chosen, true).unwrap();
+        let chosen = browser("b2", Some("studio"), true);
+        last.choose(&chosen).unwrap();
         let later = LastBrowser::load(Some(&root));
         assert_eq!((later.browser(), later.is_remote()), (Some(&chosen), true));
         let directory = root.join("browser");
@@ -101,7 +88,7 @@ mod tests {
         // As an earlier version wrote it.
         std::fs::write(directory.join(FILE_NAME), r#"{"id":"b3"}"#).unwrap();
         let earlier = LastBrowser::load(Some(&root));
-        let chosen = browser("b3", None);
+        let chosen = browser("b3", None, false);
         assert_eq!(
             (earlier.browser(), earlier.is_remote()),
             (Some(&chosen), false)
@@ -114,8 +101,8 @@ mod tests {
     #[test]
     fn a_choice_that_cannot_be_written_still_holds_for_this_tick() {
         let mut last = LastBrowser::load(None);
-        let chosen = browser("b1", None);
-        assert!(last.choose(&chosen, false).is_err());
+        let chosen = browser("b1", None, false);
+        assert!(last.choose(&chosen).is_err());
         assert_eq!(last.browser(), Some(&chosen));
     }
 }

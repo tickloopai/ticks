@@ -107,7 +107,7 @@ impl Daemon {
         let connection = self.connection();
         assert_eq!(
             connection.purpose,
-            json!({"type": "browser", "id": browser["id"], "computer": browser["computer"]})
+            json!({"type": "browser", "id": browser["id"]})
         );
         let mut who = browser.clone();
         who["type"] = json!("browser");
@@ -316,15 +316,16 @@ fn a_browser_here_and_those_elsewhere_are_listed_together_and_only_the_chosen_on
     let session = "hosted:mixed";
     let (mut child, _tty, frames, _) = hosted_browser(home.path(), &sockets, session, "ticks");
     assert_eq!(here.receive()["type"], "session_opened");
-    update_where(&frames, "connected");
+    let connected = update_where(&frames, "connected");
     // The browser here serves, so nothing is asked of the Daemon until the Agent asks.
     daemon.assert_no_connection();
     call(&mut child, &frames, 1, "browsers", json!({}));
     let browsers = daemon.list();
+    let label = connected["params"]["data"]["browser"]["label"].clone();
+    let (computer, _) = label.as_str().unwrap().split_once(" · ").unwrap();
     let desk = listed("desk", "studio", "Work");
-    // The one here, whose computer the Daemon does not name.
-    let mut here_too = listed("here", "", "Work");
-    here_too.as_object_mut().unwrap().remove("computer");
+    // The one here, which its account lists too.
+    let here_too = listed("here", computer, "Work");
     browsers.send(list(&[
         desk.clone(),
         listed("den", "studio", "Home"),

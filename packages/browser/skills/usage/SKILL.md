@@ -58,9 +58,11 @@ When `connection` is `lost`, the browser in use (`browser`) was closed, or the c
 The user decides which browser you work in. With one connected there is nothing to choose, and the Tick takes the one the user chose last by itself.
 
 - When `connection` is `choose`, ask the user which of the `browsers` to use, by their `label`, then call `use_browser` with its `id` and `label`, copied as they are: the user may be asked to allow it, and reads the label there. When they cannot tell them apart, `show_browser` has one show its label in its own window. Two can have the same `id` on two computers: give `show_browser` the `label` too then.
+- One whose `label` begins with `another computer` is not taken again by itself after it went away: when it is back among the `browsers`, ask the user whether to go on in it.
 - When the user wants another browser, or you need to see which there are, `browsers` lists them, those on other computers too (`other_computer`); each `label` begins with the computer's name.
 - When the user wants a browser on another computer, call `browsers` with `other_computers: true`. When it is not listed, the answer's `other_computers` says why: tell the user what to do as it says.
-- The files and the programs of a browser on another computer are on that computer, and so is what the user sees of it: say which computer when you ask the user to do something there.
+- The programs of a browser on another computer, and the files it saves, are on that computer, and so is what the user sees of it: say which computer when you ask the user to do something there.
+- With such a browser, `upload_file` takes paths of files on your own computer all the same, and `fetch_download` copies a finished download to `save_to`, a new file on your computer. Fetch only what the task needs. When its outcome is unknown, look whether the file is there before you call again. `too_slow` means the files did not get across in the time of a call, and nothing was done: send fewer or smaller ones, or tell the user.
 - Use another browser in place of one that is `lost` only when the user says so, also when it is the only one left. Its tabs and the sites it is signed in to are others.
 
 ## Calling the tools
