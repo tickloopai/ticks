@@ -257,8 +257,6 @@ struct Link {
     outbound: mpsc::UnboundedSender<Vec<u8>>,
     /// Who the browser is, once its host said so.
     browser: Option<BrowserInfo>,
-    /// The session was asked for on it.
-    is_opened: bool,
 }
 
 /// The browser the Tick uses.
@@ -281,6 +279,7 @@ enum Stage {
         since: Instant,
         is_long: bool,
     },
+    Identifying,
     Opening,
     Open {
         version: String,
@@ -424,9 +423,7 @@ impl Browser {
             if self.awaits_approval {
                 self.work.clear();
             }
-            if matches!(self.stage(), Some(Stage::Open { .. })) {
-                self.tell_waiting();
-            }
+            self.tell_waiting();
         }
     }
 
@@ -443,7 +440,7 @@ impl Browser {
     pub fn connection(&self) -> Connection {
         match self.stage() {
             Some(Stage::Gone { .. }) => Connection::Lost,
-            Some(Stage::Opening) => Connection::Connecting,
+            Some(Stage::Identifying | Stage::Opening) => Connection::Connecting,
             Some(Stage::Open { version }) => Connection::Connected {
                 version: version.clone(),
             },
@@ -785,7 +782,6 @@ impl Browser {
                 generation,
                 outbound,
                 browser: None,
-                is_opened: false,
             },
         );
         if let Way::Remote(id) = &way {
@@ -874,7 +870,7 @@ impl Browser {
         let may_be_remote = match &in_use.stage {
             Stage::Gone { is_long, .. } => in_use.way.is_remote() || *is_long,
             Stage::Refused { .. } => in_use.way.is_remote(),
-            Stage::Opening | Stage::Open { .. } => return,
+            Stage::Identifying | Stage::Opening | Stage::Open { .. } => return,
         };
         let is_kept = in_use.is_kept;
         let again = self.listed_in_use().filter(|browser| {
@@ -967,7 +963,7 @@ impl Browser {
             label: browser.label.clone(),
             is_kept,
             way: browser.way.clone(),
-            stage: Stage::Opening,
+            stage: Stage::Identifying,
         });
         if browser.way.is_remote() {
             // It has no connection before it is used.
@@ -979,22 +975,20 @@ impl Browser {
     /// Asks the browser in use for the session, once on each connection, when its host said who it
     /// is.
     fn ask_for_session(&mut self) {
-        let Some(InUse {
-            way,
-            stage: Stage::Opening,
-            ..
-        }) = &self.in_use
-        else {
+        let Some(InUse { way, stage, .. }) = &mut self.in_use else {
             return;
         };
-        let transfers = way.is_remote();
-        let Some(link) = self.links.get_mut(way) else {
-            return;
-        };
-        if link.browser.is_none() || link.is_opened {
+        if !matches!(stage, Stage::Identifying)
+            || self
+                .links
+                .get(way)
+                .and_then(|link| link.browser.as_ref())
+                .is_none()
+        {
             return;
         }
-        link.is_opened = true;
+        *stage = Stage::Opening;
+        let transfers = way.is_remote();
         let session = &self.setup.session;
         self.send(&ToHost::Open {
             protocol: relay::PROTOCOL,
@@ -1054,7 +1048,7 @@ impl Browser {
             }
             FromHost::Refused { message, .. } => self.refuse(&way, message, now),
             // The rest is a session's, which only the browser in use has.
-            _ if !self.uses(&way) => Vec::new(),
+            _ if !self.uses(&way) || matches!(self.stage(), Some(Stage::Identifying)) => Vec::new(),
             FromHost::Hello(hello) => self.opened(&way, hello, now),
             FromHost::Update(state) => {
                 self.update(state, now);
@@ -1468,12 +1462,17 @@ impl Browser {
             save_to: carried.save_to.as_deref(),
             timeout_ms: u64::try_from(CALL_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
             deadline_ms: unix_ms(SystemTime::now() + CALL_TIMEOUT),
-        }
-        .to_vec();
+        };
         // The host adds the session before it passes the call on, within the extension's limit.
-        let frame = frame::encode(&message, frame::TO_EXTENSION_MAX_BYTES - SESSION_ROOM)
-            .map_err(|error| RpcError::new(INVALID_PARAMS, error.to_string()))?;
-        if !self.used_way().is_some_and(|way| self.queue(way, frame)) {
+        let frame = frame::encode(
+            &message.to_vec(),
+            frame::TO_EXTENSION_MAX_BYTES - SESSION_ROOM,
+        )
+        .map_err(|error| RpcError::new(INVALID_PARAMS, error.to_string()))?;
+        if !self
+            .session_way(&message)
+            .is_some_and(|way| self.queue(way, frame))
+        {
             return Err(RpcError::new(
                 TOOL_FAILED,
                 "the browser extension is not connected; nothing was sent",
@@ -1618,7 +1617,7 @@ impl Browser {
 
     /// Asks the extension to stop what it is doing for this session; false when none is connected.
     pub fn stop(&mut self) -> bool {
-        let sent = self.is_connected() && self.send(&ToHost::Stop);
+        let sent = self.send(&ToHost::Stop);
         if sent {
             self.work.clear();
         }
@@ -1629,7 +1628,7 @@ impl Browser {
     /// same; the extension answers with an `update`, which no longer has a tab that is gone.
     pub fn show_tab(&mut self, tab: i64, now: Instant) {
         self.notice = None;
-        if self.is_connected() && self.send(&ToHost::ShowTab { tab_id: tab }) {
+        if self.send(&ToHost::ShowTab { tab_id: tab }) {
             self.showing = Some(Showing {
                 tab,
                 until: now + SHOW_TAB_ANSWER,
@@ -1765,12 +1764,24 @@ impl Browser {
     /// The way to the browser the session is open in, or being opened.
     fn used_way(&self) -> Option<&Way> {
         let in_use = self.in_use.as_ref()?;
-        matches!(in_use.stage, Stage::Opening | Stage::Open { .. }).then_some(&in_use.way)
+        matches!(
+            in_use.stage,
+            Stage::Identifying | Stage::Opening | Stage::Open { .. }
+        )
+        .then_some(&in_use.way)
     }
 
-    /// Sends `message` to the browser in use.
+    fn session_way(&self, message: &ToHost<'_>) -> Option<&Way> {
+        let in_use = self.in_use.as_ref()?;
+        match (&in_use.stage, message) {
+            (Stage::Opening, ToHost::Open { .. } | ToHost::ChatTitle { .. })
+            | (Stage::Open { .. }, _) => Some(&in_use.way),
+            _ => None,
+        }
+    }
+
     fn send(&self, message: &ToHost<'_>) -> bool {
-        self.used_way()
+        self.session_way(message)
             .is_some_and(|way| self.send_to(way, message))
     }
 
@@ -3200,6 +3211,27 @@ mod tests {
         );
         browser.unreachable(&Way::Local(1), Unreachable::Absent, now);
         assert_eq!(browser.data()["connection"], "lost");
+    }
+
+    #[test]
+    fn a_title_during_identification_first_travels_with_open() {
+        let now = Instant::now();
+        let (mut browser, _) = browser();
+        hear_list(&mut browser, &list(&[desk()]), now);
+        browser.expire(now + SETTLE_TIME);
+        let (outbound, mut queued) = mpsc::unbounded_channel();
+        browser.link(Way::Remote("desk".into()), 1, outbound);
+        browser.chat(ChatNews {
+            title: Some("New title".into()),
+            awaits_approval: true,
+        });
+        assert_eq!(sent(&mut queued), [json!({"type":"browser","id":"desk"})]);
+        let mut who = desk();
+        who["type"] = json!("browser");
+        browser.receive(1, &encoded(&who), now);
+        let mut expected = open_afar();
+        expected["chat_title"] = json!("New title");
+        assert_eq!(sent(&mut queued), [expected]);
     }
 
     #[test]
