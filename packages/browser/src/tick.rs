@@ -28,7 +28,7 @@ use tick_market::{
 };
 use tick_protocol::{FileArguments, INVALID_PARAMS, TOOL_FAILED};
 use tick_provider::error::{Error, Result};
-use tick_relay::{REMOTE_BROWSERS_SOCKET, frame};
+use tick_relay::frame;
 use tick_sdk::stream::{InboundFrame, RpcError, TickStream, ToolRequest};
 use tokio::{
     io::AsyncWriteExt,
@@ -95,7 +95,7 @@ pub const LONG_WAIT: Duration = Duration::from_secs(60);
 const LONG_WAIT_NOTE: &str = "No extension has connected for over a minute: Chrome, Chromium or Edge may not be open, the Tickloop extension may not be installed or enabled in it, or it is between tries, which come at most 30 seconds apart; opening the extension's side panel tries at once.";
 
 /// What the state says while the user has to choose a browser.
-const CHOOSE_HINT: &str = "Several browsers are connected and none was chosen. Ask the user which one to use, naming each by its label, then call use_browser with its id and label. When the user cannot tell them apart, show_browser has one show its label in its own window.";
+const CHOOSE_HINT: &str = "Ask the user to confirm which browser to use by label, then call use_browser with its id and label. When the user cannot tell them apart, show_browser has one show its label in its own window.";
 /// What the state says once the browser in use went away.
 const LOST_HINT: &str = "The browser this Chat uses went away. It may be back in a moment, and the Tick then goes on in it by itself: do meanwhile what needs no browser. Once it is back, read the page before you repeat anything.";
 /// What the state says once it did not come back within `LOST_WAIT`.
@@ -107,6 +107,7 @@ const LONG_LOST_HINT: &str = "The browser this Chat uses went away and did not c
 /// directory.
 const CHAT_METHOD: &str = "tick/chat";
 
+const STOPPED: &str = "stopped";
 /// The code of a call that may have run although its answer never came.
 const OUTCOME_UNKNOWN: &str = "outcome_unknown";
 
@@ -162,8 +163,6 @@ impl Session {
 pub struct Setup {
     pub session: Session,
     pub socket_directory: PathBuf,
-    /// Where Tickloop's Daemon serves the browsers on other computers; none without a config root.
-    pub remote_socket_directory: Option<PathBuf>,
     pub registration: std::result::Result<Vec<registration::Entry>, String>,
 }
 
@@ -174,7 +173,7 @@ pub enum Connection {
     Waiting,
     /// A browser connected and has not said who it is, or the session is being opened.
     Connecting,
-    /// Several browsers are connected, and the user has to choose one.
+    /// The user has to confirm a browser.
     Choose,
     /// The session is open, in an extension of this version.
     Connected { version: String },
@@ -219,12 +218,16 @@ struct InFlight {
     /// The tab it works in, when it names one or the Agent had a current one.
     tab: Option<i64>,
     tool: String,
-    mutates: bool,
     deadline: Instant,
     /// The files on their way with it, when the browser is on another computer.
     carried: Carried,
-    /// It was told to stop at its deadline, as its files were too slow.
-    is_stopped: bool,
+    stop: Option<Stop>,
+}
+
+#[derive(PartialEq, Eq)]
+enum Stop {
+    User,
+    Timeout,
 }
 
 /// How the Tick reaches a browser.
@@ -257,8 +260,7 @@ struct Link {
     outbound: mpsc::UnboundedSender<Vec<u8>>,
     /// Who the browser is, once its host said so.
     browser: Option<BrowserInfo>,
-    /// The session was asked for on it.
-    is_opened: bool,
+    handshake_deadline: Option<Instant>,
 }
 
 /// The browser the Tick uses.
@@ -281,6 +283,7 @@ enum Stage {
         since: Instant,
         is_long: bool,
     },
+    Identifying,
     Opening,
     Open {
         version: String,
@@ -296,6 +299,24 @@ struct Choosing {
     deadline: Instant,
     /// Why the choice could not be written down.
     unwritten: Option<String>,
+}
+
+impl Choosing {
+    fn failed(self, reason: String, code: &str) -> Answer {
+        let saved = match self.unwritten {
+            Some(error) => {
+                format!("The choice applies to this Tick only. Saving it failed: {error}.")
+            }
+            None => "The choice was saved.".to_owned(),
+        };
+        let message = format!(
+            "{reason}. {saved} Check connection and browser in the Tick state before choosing again."
+        );
+        (
+            self.request,
+            Err(RpcError::new(TOOL_FAILED, message).with_data(json!({"code": code}))),
+        )
+    }
 }
 
 /// A `browsers` call, answered once the browsers on other computers are known or at `deadline`.
@@ -351,12 +372,13 @@ pub struct Browser {
     refusals: BTreeMap<Way, String>,
     /// Until when a browser that refused, was refused or went is left alone.
     held_off: BTreeMap<Way, Instant>,
+    handshake_pause: BTreeMap<Way, Duration>,
     /// When to look at the sockets again.
     look_at: Instant,
     in_use: Option<InUse>,
     /// Since when a browser said who it is while none is in use.
     found_at: Option<Instant>,
-    /// Several browsers are connected, and the user has to choose.
+    /// The user has to confirm a browser.
     must_choose: bool,
     choosing: Option<Choosing>,
     state: BrowserState,
@@ -391,6 +413,7 @@ impl Browser {
             compared_account: None,
             refusals: BTreeMap::new(),
             held_off: BTreeMap::new(),
+            handshake_pause: BTreeMap::new(),
             look_at: now,
             in_use: None,
             found_at: None,
@@ -424,9 +447,7 @@ impl Browser {
             if self.awaits_approval {
                 self.work.clear();
             }
-            if matches!(self.stage(), Some(Stage::Open { .. })) {
-                self.tell_waiting();
-            }
+            self.tell_waiting();
         }
     }
 
@@ -443,7 +464,7 @@ impl Browser {
     pub fn connection(&self) -> Connection {
         match self.stage() {
             Some(Stage::Gone { .. }) => Connection::Lost,
-            Some(Stage::Opening) => Connection::Connecting,
+            Some(Stage::Identifying | Stage::Opening) => Connection::Connecting,
             Some(Stage::Open { version }) => Connection::Connected {
                 version: version.clone(),
             },
@@ -461,6 +482,10 @@ impl Browser {
                 None => Connection::Waiting,
             },
         }
+    }
+
+    pub fn is_opening_session(&self) -> bool {
+        matches!(self.stage(), Some(Stage::Opening))
     }
 
     pub fn is_connected(&self) -> bool {
@@ -481,6 +506,12 @@ impl Browser {
         self.in_use
             .as_ref()
             .is_some_and(|in_use| in_use.way.is_remote())
+    }
+
+    pub fn has_unnamed_computer(&self) -> bool {
+        self.in_use
+            .as_ref()
+            .is_some_and(|used| used.way.is_remote() && used.identity.computer.is_none())
     }
 
     /// Why there is no browser on another computer, when the Tick looks for one because none on
@@ -559,7 +590,9 @@ impl Browser {
                     in_use: self.in_use.as_ref().is_some_and(|in_use| {
                         if self.uses(&in_use.way) {
                             // The list can already have a copy under the id of the one in use.
-                            in_use.way == one.way && in_use.identity.is_still(&one.identity)
+                            in_use.way == one.way
+                                && (!one.way.is_remote()
+                                    || in_use.identity.matches_listing(&one.identity))
                         } else {
                             in_use.identity.is_same(&one.identity)
                         }
@@ -785,7 +818,7 @@ impl Browser {
                 generation,
                 outbound,
                 browser: None,
-                is_opened: false,
+                handshake_deadline: Some(Instant::now() + OPEN_TIMEOUT),
             },
         );
         if let Way::Remote(id) = &way {
@@ -838,6 +871,14 @@ impl Browser {
 
     /// Other browsers on other computers are connected now, or none.
     fn list_changed(&mut self, now: Instant) -> Vec<Answer> {
+        self.handshake_pause.retain(|way, _| match way {
+            Way::Local(_) => true,
+            Way::Remote(id) => self
+                .remote
+                .browsers()
+                .iter()
+                .any(|browser| browser.id == *id),
+        });
         self.relabel();
         self.resume(now);
         self.settle(now);
@@ -874,7 +915,7 @@ impl Browser {
         let may_be_remote = match &in_use.stage {
             Stage::Gone { is_long, .. } => in_use.way.is_remote() || *is_long,
             Stage::Refused { .. } => in_use.way.is_remote(),
-            Stage::Opening | Stage::Open { .. } => return,
+            Stage::Identifying | Stage::Opening | Stage::Open { .. } => return,
         };
         let is_kept = in_use.is_kept;
         let again = self.listed_in_use().filter(|browser| {
@@ -895,9 +936,8 @@ impl Browser {
     }
 
     /// Takes a browser to use, while none is in use: the one the user chose last, as soon as it is
-    /// connected, or else the only one, once every host said who its browser is and the others had
-    /// time to be found. One on a computer without a name can be a copy of another browser, and is
-    /// left to the user.
+    /// connected. Once discovery settles, prefer the only local browser. With none here, take
+    /// a sole remote browser only if its computer has a name.
     fn settle(&mut self, now: Instant) {
         if self.in_use.is_some() {
             return;
@@ -920,10 +960,10 @@ impl Browser {
         if !self.has_every_local_said() || now < found_at + self.settle_time() {
             return;
         }
-        match browsers.as_slice() {
-            [only] if !only.other_computer || only.identity.computer.is_some() => {
-                self.open(only, false, now);
-            }
+        let mut local = browsers.iter().filter(|browser| !browser.other_computer);
+        match (local.next(), local.next(), browsers.as_slice()) {
+            (Some(only), None, _) => self.open(only, false, now),
+            (None, _, [only]) if only.identity.computer.is_some() => self.open(only, false, now),
             _ => self.must_choose = true,
         }
     }
@@ -967,34 +1007,30 @@ impl Browser {
             label: browser.label.clone(),
             is_kept,
             way: browser.way.clone(),
-            stage: Stage::Opening,
+            stage: Stage::Identifying,
         });
         if browser.way.is_remote() {
             // It has no connection before it is used.
             self.look_at = now;
         }
-        self.ask_for_session();
+        self.ask_for_session(now);
     }
 
     /// Asks the browser in use for the session, once on each connection, when its host said who it
     /// is.
-    fn ask_for_session(&mut self) {
-        let Some(InUse {
-            way,
-            stage: Stage::Opening,
-            ..
-        }) = &self.in_use
-        else {
+    fn ask_for_session(&mut self, now: Instant) {
+        let Some(InUse { way, stage, .. }) = &mut self.in_use else {
             return;
         };
-        let transfers = way.is_remote();
         let Some(link) = self.links.get_mut(way) else {
             return;
         };
-        if link.browser.is_none() || link.is_opened {
+        if !matches!(stage, Stage::Identifying) || link.browser.is_none() {
             return;
         }
-        link.is_opened = true;
+        link.handshake_deadline = Some(now + OPEN_TIMEOUT);
+        *stage = Stage::Opening;
+        let transfers = way.is_remote();
         let session = &self.setup.session;
         self.send(&ToHost::Open {
             protocol: relay::PROTOCOL,
@@ -1014,15 +1050,12 @@ impl Browser {
         self.showing = None;
         let chosen = self.choosing.take().map(|choosing| {
             let message = format!("the browser {how} before the session was open in it");
-            (
-                choosing.request,
-                Err(RpcError::new(TOOL_FAILED, message).with_data(json!({"code": code}))),
-            )
+            choosing.failed(message, code)
         });
         let calls: Vec<_> = self.calls.drain().map(|(_, call)| call).collect();
         calls
             .into_iter()
-            .map(|call| unanswered(call, how, code))
+            .map(|call| unanswered(call, how))
             .chain(chosen)
             .collect()
     }
@@ -1054,7 +1087,7 @@ impl Browser {
             }
             FromHost::Refused { message, .. } => self.refuse(&way, message, now),
             // The rest is a session's, which only the browser in use has.
-            _ if !self.uses(&way) => Vec::new(),
+            _ if !self.uses(&way) || matches!(self.stage(), Some(Stage::Identifying)) => Vec::new(),
             FromHost::Hello(hello) => self.opened(&way, hello, now),
             FromHost::Update(state) => {
                 self.update(state, now);
@@ -1073,12 +1106,19 @@ impl Browser {
             Way::Remote(id) => self.to_name.get(id),
             Way::Local(_) => None,
         };
+        let is_first = self.links[way].browser.is_none();
         let used = self.in_use.as_ref().filter(|_| is_used);
         if used
             .map(|in_use| &in_use.identity)
             .into_iter()
             .chain(to_name.map(|listed| &listed.identity))
-            .any(|wanted| !wanted.is_still(&identity))
+            .any(|wanted| {
+                if is_first {
+                    !wanted.matches_listing(&identity)
+                } else {
+                    !wanted.is_still(&identity)
+                }
+            })
         {
             return self.gone(way, REFUSED_RETRY, now);
         }
@@ -1086,6 +1126,9 @@ impl Browser {
             in_use.identity.learn(&identity);
         }
         if let Some(link) = self.links.get_mut(way) {
+            if is_first {
+                link.handshake_deadline = None;
+            }
             link.browser = Some(browser);
         }
         self.refusals.remove(way);
@@ -1098,7 +1141,7 @@ impl Browser {
             }
         }
         self.relabel();
-        self.ask_for_session();
+        self.ask_for_session(now);
         self.resume(now);
         self.settle(now);
         Vec::new()
@@ -1115,6 +1158,10 @@ impl Browser {
             .serve(&in_use.identity, hello.catalog, hello.guidance);
         if let Err(error) = served {
             return self.refuse(way, format!("the extension's catalog: {error}"), now);
+        }
+        self.handshake_pause.remove(way);
+        if let Some(link) = self.links.get_mut(way) {
+            link.handshake_deadline = None;
         }
         let was_open = self.is_connected();
         if let Some(in_use) = &mut self.in_use {
@@ -1187,24 +1234,32 @@ impl Browser {
             code: None,
             not_run: false,
         });
-        if call.is_stopped
-            || (!call.carried.is_empty() && error.code.as_deref() == Some(code::EXPIRED))
+        if !error.not_run && error.code.as_deref() == Some(OUTCOME_UNKNOWN) {
+            return Some(unknown(call, error.message));
+        }
+        if call.stop == Some(Stop::Timeout)
+            || (call.stop.is_none()
+                && !call.carried.is_empty()
+                && error.code.as_deref() == Some(code::EXPIRED))
         {
             return Some(too_slow(call, error.not_run));
         }
-        // The Daemon answers for a browser that went under the call, as the Tick does for one of
-        // this computer.
-        if self.is_remote() && !error.not_run && error.code.as_deref() == Some(OUTCOME_UNKNOWN) {
-            return Some(unanswered(call, "went away", "disconnected"));
-        }
+        let has_user_stop = call.stop == Some(Stop::User) || error.code.as_deref() == Some(STOPPED);
         let mut message = error.message;
         let mut data = Map::new();
         if let Some(code) = error.code {
             data.insert("code".to_owned(), json!(code));
         }
         if error.not_run {
-            message.push_str(" The call did nothing, so it can be made again.");
+            if has_user_stop {
+                message.push_str(" The call did nothing.");
+            } else {
+                message.push_str(" The call did nothing, so it can be made again.");
+            }
             data.insert("not_run".to_owned(), json!(true));
+        }
+        if has_user_stop {
+            message.push_str(" Stop and ask the user how to go on.");
         }
         let failure = RpcError::new(TOOL_FAILED, message);
         let failure = if data.is_empty() {
@@ -1354,7 +1409,7 @@ impl Browser {
             .is_some_and(|linked| {
                 linked
                     .identity(browser.other_computer)
-                    .is_still(&browser.identity)
+                    .matches_listing(&browser.identity)
             });
         match &browser.way {
             Way::Remote(id) if !is_linked => {
@@ -1461,12 +1516,17 @@ impl Browser {
             save_to: carried.save_to.as_deref(),
             timeout_ms: u64::try_from(CALL_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
             deadline_ms: unix_ms(SystemTime::now() + CALL_TIMEOUT),
-        }
-        .to_vec();
+        };
         // The host adds the session before it passes the call on, within the extension's limit.
-        let frame = frame::encode(&message, frame::TO_EXTENSION_MAX_BYTES - SESSION_ROOM)
-            .map_err(|error| RpcError::new(INVALID_PARAMS, error.to_string()))?;
-        if !self.used_way().is_some_and(|way| self.queue(way, frame)) {
+        let frame = frame::encode(
+            &message.to_vec(),
+            frame::TO_EXTENSION_MAX_BYTES - SESSION_ROOM,
+        )
+        .map_err(|error| RpcError::new(INVALID_PARAMS, error.to_string()))?;
+        if !self
+            .session_way(&message)
+            .is_some_and(|way| self.queue(way, frame))
+        {
             return Err(RpcError::new(
                 TOOL_FAILED,
                 "the browser extension is not connected; nothing was sent",
@@ -1488,10 +1548,9 @@ impl Browser {
                 request: request.id,
                 tab,
                 tool: tool.name,
-                mutates: tool.mutates,
                 deadline: now + CALL_TIMEOUT,
                 carried,
-                is_stopped: false,
+                stop: None,
             },
         );
         Ok(())
@@ -1526,6 +1585,11 @@ impl Browser {
             .chain(self.choosing.as_ref().map(|choosing| choosing.deadline))
             .chain(self.showing.as_ref().map(|showing| showing.until))
             .chain(self.listings.iter().map(|listing| listing.deadline))
+            .chain(
+                self.links
+                    .values()
+                    .filter_map(|link| link.handshake_deadline),
+            )
             .chain(long_wait)
             .chain(long_lost)
             .chain(settled)
@@ -1553,31 +1617,45 @@ impl Browser {
         {
             *is_long = true;
         }
+        let silent: Vec<_> = self
+            .links
+            .iter()
+            .filter(|(_, link)| link.handshake_deadline.is_some_and(|due| due <= now))
+            .map(|(way, _)| way.clone())
+            .collect();
+        let has_timed_out = self.used_way().is_some_and(|way| silent.contains(way));
+        let chosen = self
+            .choosing
+            .take_if(|choosing| has_timed_out || choosing.deadline <= now)
+            .map(|choosing| {
+                choosing.failed(
+                    "The session did not open in time. It may still open later".into(),
+                    "timed_out",
+                )
+            });
+        for way in silent {
+            let pause = self
+                .handshake_pause
+                .entry(way.clone())
+                .or_insert(remote::FIRST_PAUSE);
+            let delay = *pause;
+            *pause = (delay * 2).min(remote::LONGEST_PAUSE);
+            if !way.is_remote() {
+                self.held_off.insert(way.clone(), now + delay);
+            }
+            self.gone(&way, delay, now);
+        }
         self.resume(now);
         self.settle(now);
         let listed = self.answer_listings(now);
-        let chosen = self
-            .choosing
-            .take_if(|choosing| choosing.deadline <= now)
-            .map(|choosing| {
-                let message = format!(
-                    "the browser did not open the session within {} seconds; the Tick goes on trying",
-                    OPEN_TIMEOUT.as_secs()
-                );
-                (
-                    choosing.request,
-                    Err(RpcError::new(TOOL_FAILED, message)
-                        .with_data(json!({"code": "timed_out"}))),
-                )
-            });
         // A stop ends every call of the session, so it is for one that runs alone.
         if self.calls.len() == 1
             && let Some(call) = self.calls.values_mut().next()
             && call.deadline <= now
             && !call.carried.is_empty()
-            && !call.is_stopped
+            && call.stop.is_none()
         {
-            call.is_stopped = true;
+            call.stop = Some(Stop::Timeout);
             call.deadline = now + STOP_TIME;
             self.send(&ToHost::Stop);
         }
@@ -1598,8 +1676,8 @@ impl Browser {
         calls
             .into_iter()
             .map(|call| {
-                if call.carried.is_empty() {
-                    unanswered(call, &how, "timed_out")
+                if call.carried.is_empty() || call.stop == Some(Stop::User) {
+                    unanswered(call, &how)
                 } else {
                     too_slow(call, false)
                 }
@@ -1611,8 +1689,11 @@ impl Browser {
 
     /// Asks the extension to stop what it is doing for this session; false when none is connected.
     pub fn stop(&mut self) -> bool {
-        let sent = self.is_connected() && self.send(&ToHost::Stop);
+        let sent = self.send(&ToHost::Stop);
         if sent {
+            for call in self.calls.values_mut() {
+                call.stop = Some(Stop::User);
+            }
             self.work.clear();
         }
         sent
@@ -1622,7 +1703,7 @@ impl Browser {
     /// same; the extension answers with an `update`, which no longer has a tab that is gone.
     pub fn show_tab(&mut self, tab: i64, now: Instant) {
         self.notice = None;
-        if self.is_connected() && self.send(&ToHost::ShowTab { tab_id: tab }) {
+        if self.send(&ToHost::ShowTab { tab_id: tab }) {
             self.showing = Some(Showing {
                 tab,
                 until: now + SHOW_TAB_ANSWER,
@@ -1690,8 +1771,14 @@ impl Browser {
                 data["browser"] = self.used();
                 data["browsers"] = json!(self.other_browsers());
                 let is_long = matches!(self.stage(), Some(Stage::Gone { is_long: true, .. }));
-                data["hint"] = if is_long {
+                if is_long {
                     data["long_wait"] = json!(true);
+                }
+                data["hint"] = if self.has_unnamed_computer() {
+                    json!(
+                        "The computer had no name. Ask the user to choose again from browsers before calling use_browser, even if the same label returns."
+                    )
+                } else if is_long {
                     json!(LONG_LOST_HINT)
                 } else {
                     json!(LOST_HINT)
@@ -1742,10 +1829,7 @@ impl Browser {
         }
         let chosen = self.choosing.take().map(|choosing| {
             let error = format!("the session was not opened in this browser: {message}");
-            (
-                choosing.request,
-                Err(RpcError::new(TOOL_FAILED, error).with_data(json!({"code": "refused"}))),
-            )
+            choosing.failed(error, "refused")
         });
         let mut answers = self.end_session("was refused", "disconnected");
         answers.extend(chosen);
@@ -1758,12 +1842,24 @@ impl Browser {
     /// The way to the browser the session is open in, or being opened.
     fn used_way(&self) -> Option<&Way> {
         let in_use = self.in_use.as_ref()?;
-        matches!(in_use.stage, Stage::Opening | Stage::Open { .. }).then_some(&in_use.way)
+        matches!(
+            in_use.stage,
+            Stage::Identifying | Stage::Opening | Stage::Open { .. }
+        )
+        .then_some(&in_use.way)
     }
 
-    /// Sends `message` to the browser in use.
+    fn session_way(&self, message: &ToHost<'_>) -> Option<&Way> {
+        let in_use = self.in_use.as_ref()?;
+        match (&in_use.stage, message) {
+            (Stage::Opening, ToHost::Open { .. } | ToHost::ChatTitle { .. })
+            | (Stage::Open { .. }, _) => Some(&in_use.way),
+            _ => None,
+        }
+    }
+
     fn send(&self, message: &ToHost<'_>) -> bool {
-        self.used_way()
+        self.session_way(message)
             .is_some_and(|way| self.send_to(way, message))
     }
 
@@ -1833,23 +1929,17 @@ fn take_argument<T: DeserializeOwned>(
 /// The answer to a call whose files took longer than it had. What it did is unknown unless it
 /// certainly did `not_run`.
 fn too_slow(call: InFlight, not_run: bool) -> Answer {
-    let (outcome, data) = if not_run {
-        (
-            "Nothing was done.",
-            json!({"code": "too_slow", "not_run": true}),
-        )
-    } else {
-        (
-            "Whether it took effect is unknown: look at the page, or for the new file, before deciding whether to try again, and do not repeat it blindly.",
-            json!({"code": OUTCOME_UNKNOWN}),
-        )
-    };
-    let message = format!(
-        "{} was stopped: on their way between the two computers its files were too slow for the {} seconds a call has: {}. {outcome}",
+    let reason = format!(
+        "{} timed out. The {} seconds for the call include transferring these files: {}.",
         call.tool,
         CALL_TIMEOUT.as_secs(),
         call.carried.described(),
     );
+    if !not_run {
+        return unknown(call, reason);
+    }
+    let message = format!("{reason} Nothing was done.");
+    let data = json!({"code": "too_slow", "not_run": true});
     (
         call.request,
         Err(RpcError::new(TOOL_FAILED, message).with_data(data)),
@@ -1871,29 +1961,21 @@ fn text_argument<'a>(
     }
 }
 
-/// The answer to a relayed call the extension never answered: one that may have changed the browser
-/// has an unknown outcome and must not be repeated blindly.
-fn unanswered(call: InFlight, how: &str, code: &str) -> Answer {
-    let (message, code) = if call.mutates {
-        (
-            format!(
-                "the browser extension {how} after {} was sent; whether it took effect is unknown. Read the page before deciding whether to try again, and do not repeat it blindly",
-                call.tool
-            ),
-            OUTCOME_UNKNOWN,
-        )
+fn unanswered(call: InFlight, how: &str) -> Answer {
+    let reason = format!("The browser extension {how} after {} was sent.", call.tool);
+    unknown(call, reason)
+}
+
+fn unknown(call: InFlight, reason: String) -> Answer {
+    let next = if call.stop == Some(Stop::User) {
+        "Stop and ask the user how to go on."
     } else {
-        (
-            format!(
-                "the browser extension {how} before answering {}; call it again once the browser is connected",
-                call.tool
-            ),
-            code,
-        )
+        "Check the page, tabs, pending steps or destination file as appropriate and do not repeat it blindly."
     };
+    let message = format!("{reason} Whether it took effect is unknown. {next}");
     (
         call.request,
-        Err(RpcError::new(TOOL_FAILED, message).with_data(json!({"code": code}))),
+        Err(RpcError::new(TOOL_FAILED, message).with_data(json!({"code": OUTCOME_UNKNOWN}))),
     )
 }
 
@@ -1909,7 +1991,7 @@ fn outdated_note(version: &str) -> String {
         }
     };
     format!(
-        "The Tickloop extension in this browser is version {version}, older than the {EXTENSION_VERSION} this Tick expects, so tools may be missing or behave as before. Tell the user when that gets in the way, and how to update it: {update}."
+        "The Tickloop extension in this browser is version {version}, older than the {EXTENSION_VERSION} this Tick expects, so tools may be missing or behave as before. It may still ask for approval in the browser. Tell the user when that gets in the way, and how to update it: {update}."
     )
 }
 
@@ -1960,7 +2042,7 @@ pub fn hint(setup: &Setup) -> String {
 pub fn status_report(setup: &Setup) -> Value {
     json!({
         "socket_directory": setup.socket_directory,
-        "remote_socket_directory": setup.remote_socket_directory,
+        "remote_socket_directory": socket::remote_directory(),
         "host_name": HOST_NAME,
         "extension_ids": EXTENSION_IDS,
         "expected_extension_version": EXTENSION_VERSION,
@@ -1986,7 +2068,6 @@ pub async fn run(settings: &Settings, size: Option<Size>, socket_directory: Path
         Setup {
             session: Session::current(),
             socket_directory,
-            remote_socket_directory: socket::remote_directory(),
             registration,
         },
         LastBrowser::load(tick_packages::default_config_root().as_deref()),
@@ -2035,11 +2116,7 @@ async fn run_live<
     let (inbound_sender, mut inbound) = mpsc::channel::<(u64, Option<Vec<u8>>)>(INBOUND_CAPACITY);
     let mut connections = Connections::new(inbound_sender);
     let mut sockets = socket::Client::new(browser.setup().socket_directory.clone());
-    let mut remote_socket = browser
-        .setup()
-        .remote_socket_directory
-        .clone()
-        .map(socket::Client::new);
+    let mut remote_socket = None;
     let mut view = View::default();
     let mut frames = tokio::time::interval(FRAME_INTERVAL);
     frames.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -2100,10 +2177,7 @@ async fn run_live<
                     }
                 }
                 for target in browser.look_afar(Instant::now()) {
-                    let connected = match &mut remote_socket {
-                        Some(socket) => socket.connect_to(REMOTE_BROWSERS_SOCKET).await,
-                        None => Err(Unreachable::Absent),
-                    };
+                    let connected = socket::connect_remote(&mut remote_socket).await;
                     let now = Instant::now();
                     match (target, connected.map(|stream| connections.add(stream))) {
                         (Target::List, Ok((generation, outbound))) => {
@@ -2386,7 +2460,6 @@ mod tests {
             Setup {
                 session: Session::new(Some(SESSION), Some(Path::new("/work/ticks")), 1),
                 socket_directory: PathBuf::from("/tmp/tick-browser-501"),
-                remote_socket_directory: None,
                 registration: Ok(Vec::new()),
             },
             LastBrowser::default(),
@@ -2877,9 +2950,80 @@ mod tests {
     }
 
     #[test]
+    fn silent_hosts_release_other_browsers_and_retry_with_a_growing_pause() {
+        let (mut browser, _) = browser();
+        let (outbound, _silent) = mpsc::unbounded_channel();
+        browser.link(Way::Local(1), 1, outbound);
+        let now = Instant::now();
+        let mut work = connect(&mut browser, 2, 2, "work", now);
+        browser.expire(now + SETTLE_TIME);
+        assert!(sent(&mut work).is_empty());
+        let due = browser.next_deadline().unwrap();
+        assert!(due <= now + OPEN_TIMEOUT);
+        browser.expire(due);
+        assert!(!browser.holds(1));
+        assert_eq!(sent(&mut work), [open()]);
+        assert!(!browser.look(due).contains(&1));
+        assert!(browser.look(due + remote::FIRST_PAUSE).contains(&1));
+        let (outbound, _again) = mpsc::unbounded_channel();
+        browser.link(Way::Local(1), 3, outbound);
+        browser.receive(2, &hello(&[("read_page", false)]), due);
+        let next = browser.next_deadline().unwrap();
+        browser.expire(next);
+        assert!(!browser.holds(3));
+        assert!(!browser.look(next + remote::FIRST_PAUSE).contains(&1));
+        assert!(browser.look(next + remote::FIRST_PAUSE * 2).contains(&1));
+        assert!(browser.is_connected());
+    }
+
+    #[test]
+    fn a_silent_daemon_does_not_hold_a_choice_or_replay_a_call() {
+        let (mut browser, mut queued) = connected_afar();
+        let now = Instant::now();
+        browser.call(request(1, "computer"), now);
+        assert_eq!(sent(&mut queued).len(), 1);
+        assert_eq!(browser.unlink(1, now).len(), 1);
+        let later = now + LOOK_INTERVAL;
+        browser.look(later);
+        assert!(
+            browser
+                .look_afar(later)
+                .contains(&Target::Browser("desk".into()))
+        );
+        let (outbound, mut silent) = mpsc::unbounded_channel();
+        browser.link(Way::Remote("desk".into()), 2, outbound);
+        let due = browser.next_deadline().unwrap();
+        assert!(browser.expire(due).is_empty());
+        assert_eq!(sent(&mut silent), [json!({"type":"browser","id":"desk"})]);
+        assert!(!browser.holds(2));
+        let mut work = connect(&mut browser, 1, 3, "work", due);
+        assert!(browser.call(choose(2, "work"), due).is_none());
+        assert_eq!(sent(&mut work), [open()]);
+        browser.receive(3, &hello(&[("computer", true)]), due);
+        assert!(sent(&mut work).is_empty());
+    }
+
+    #[test]
+    fn a_silent_hello_on_an_automatic_choice_gets_a_fresh_connection() {
+        let (mut browser, _) = browser();
+        let mut first = opening(&mut browser, 1);
+        assert_eq!(sent(&mut first), [open()]);
+        let due = browser.next_deadline().unwrap();
+        browser.expire(due);
+        assert!(!browser.holds(1));
+        let retry = due + remote::FIRST_PAUSE;
+        assert!(browser.look(retry).contains(&1));
+        let mut second = connect(&mut browser, 1, 2, "work", retry);
+        browser.expire(retry + SETTLE_TIME);
+        assert_eq!(sent(&mut second), [open()]);
+    }
+
+    #[test]
     fn a_choice_whose_session_does_not_open_is_answered_with_the_reason() {
         let now = Instant::now();
         let (mut browser, _) = browser();
+        let root = tempfile::tempdir().unwrap();
+        browser.last = LastBrowser::load(Some(root.path()));
         let _queued = connect(&mut browser, 1, 1, "work", now);
         assert!(browser.call(choose(1, "work"), now).is_none());
         assert!(
@@ -2893,10 +3037,21 @@ mod tests {
             Some(json!({"code": "timed_out"}))
         );
         assert!(!browser.has_calls());
+        assert_eq!(
+            LastBrowser::load(Some(root.path())).browser().unwrap().id,
+            "work"
+        );
+        let message = &answers[0].1.as_ref().unwrap_err().message;
+        assert!(message.contains("choice was saved") && message.contains("connection"));
 
+        assert!(!browser.holds(1));
+        let now = now + OPEN_TIMEOUT + remote::FIRST_PAUSE;
+        assert!(browser.look(now).contains(&1));
+        let mut retry = connect(&mut browser, 1, 2, "work", now);
+        assert_eq!(sent(&mut retry), [open()]);
         assert!(browser.call(choose(2, "work"), now).is_none());
         let answers = browser.receive(
-            1,
+            2,
             br#"{"type":"refused","protocol":2,"code":"session","message":"already connected"}"#,
             now,
         );
@@ -2977,7 +3132,12 @@ mod tests {
         let data = browser.data();
         assert_eq!(data["connection"], "connected");
         let note = data["extension_outdated"].as_str().unwrap();
-        for part in ["0.1.0", EXTENSION_VERSION, "chrome://extensions"] {
+        for part in [
+            "0.1.0",
+            EXTENSION_VERSION,
+            "chrome://extensions",
+            "approval in the browser",
+        ] {
             assert!(note.contains(part), "{note}");
         }
         assert!(browser.call(request(1, "tabs"), now).is_none());
@@ -3079,6 +3239,36 @@ mod tests {
     }
 
     #[test]
+    fn missing_receipts_are_unknown_even_for_tools_without_approval() {
+        let (mut browser, _queued) = connected_afar();
+        let now = Instant::now();
+        browser.receive(
+            1,
+            &hello(&[("tabs_close", false), ("leave_to_user", false)]),
+            now,
+        );
+        assert!(browser.call(request(10, "tabs_close"), now).is_none());
+        assert!(browser.call(request(11, "leave_to_user"), now).is_none());
+        let result = encoded(&json!({"type":"result","id":1,"ok":false,
+            "error":{"code":"outcome_unknown","message":"The receipt was lost."}}));
+        let answers = browser.receive(1, &result, now);
+        assert_eq!(code(&answers[0]), "outcome_unknown");
+        let error = answers[0].1.as_ref().unwrap_err();
+        assert!(error.message.contains("The receipt was lost."));
+        assert!(error.message.contains("tabs"));
+        let answers = browser.unlink(1, now);
+        assert_eq!(code(&answers[0]), "outcome_unknown");
+        assert!(
+            answers[0]
+                .1
+                .as_ref()
+                .unwrap_err()
+                .message
+                .contains("pending")
+        );
+    }
+
+    #[test]
     fn a_call_the_extension_does_not_answer_in_time_fails_and_a_change_is_unknown() {
         let (mut browser, _, _queued) = connected();
         let now = Instant::now();
@@ -3095,7 +3285,7 @@ mod tests {
         assert_eq!(answers.len(), 1);
         let error = answers[0].1.clone().unwrap_err();
         assert_eq!(error.code, TOOL_FAILED);
-        assert_eq!(error.data, Some(json!({"code": "timed_out"})));
+        assert_eq!(error.data, Some(json!({"code": "outcome_unknown"})));
         assert!(
             error.message.contains("did not answer within 55 seconds"),
             "{}",
@@ -3107,7 +3297,7 @@ mod tests {
         assert_eq!(answers[0].0, json!(11));
         assert_eq!(error.data, Some(json!({"code": "outcome_unknown"})));
         assert!(
-            error.message.contains("whether it took effect is unknown"),
+            error.message.contains("Whether it took effect is unknown"),
             "{}",
             error.message
         );
@@ -3132,7 +3322,7 @@ mod tests {
             .iter()
             .map(|(_, answer)| answer.clone().unwrap_err().data.unwrap()["code"].clone())
             .collect();
-        assert_eq!(codes, [json!("disconnected"), json!("outcome_unknown")]);
+        assert_eq!(codes, [json!("outcome_unknown"), json!("outcome_unknown")]);
         assert!(sent(&mut queued).is_empty());
         assert_eq!(catalog.descriptor().tools[0].name, STATUS_TOOL);
         // The stale connection's messages no longer count.
@@ -3193,6 +3383,27 @@ mod tests {
         );
         browser.unreachable(&Way::Local(1), Unreachable::Absent, now);
         assert_eq!(browser.data()["connection"], "lost");
+    }
+
+    #[test]
+    fn a_title_during_identification_first_travels_with_open() {
+        let now = Instant::now();
+        let (mut browser, _) = browser();
+        hear_list(&mut browser, &list(&[desk()]), now);
+        browser.expire(now + SETTLE_TIME);
+        let (outbound, mut queued) = mpsc::unbounded_channel();
+        browser.link(Way::Remote("desk".into()), 1, outbound);
+        browser.chat(ChatNews {
+            title: Some("New title".into()),
+            awaits_approval: true,
+        });
+        assert_eq!(sent(&mut queued), [json!({"type":"browser","id":"desk"})]);
+        let mut who = desk();
+        who["type"] = json!("browser");
+        browser.receive(1, &encoded(&who), now);
+        let mut expected = open_afar();
+        expected["chat_title"] = json!("New title");
+        assert_eq!(sent(&mut queued), [expected]);
     }
 
     #[test]
@@ -3586,7 +3797,6 @@ mod tests {
         let mut setup = Setup {
             session: Session::new(Some(SESSION), None, 1),
             socket_directory: PathBuf::from("/tmp/s"),
-            remote_socket_directory: None,
             registration: Ok(Vec::new()),
         };
         assert!(hint(&setup).starts_with("No Chrome"));
@@ -3919,6 +4129,13 @@ mod tests {
         hear_list(&mut fresh, &unnamed_list, now);
         fresh.expire(now + SETTLE_TIME);
         assert_eq!(fresh.data()["connection"], "choose");
+        assert!(!fresh.data()["hint"].as_str().unwrap().contains("Several"));
+        assert!(
+            browser.data()["hint"]
+                .as_str()
+                .unwrap()
+                .contains("choose again")
+        );
 
         // Once its name comes while it is in use, it is known by that from then on.
         assert!(browser.call(use_remote(2, "work", label), now).is_none());
@@ -3934,6 +4151,30 @@ mod tests {
         browser.unlink(3, now);
         let mut here = connect(&mut browser, 1, 4, "work", now);
         assert_eq!(sent(&mut here), [open()]);
+    }
+
+    #[test]
+    fn the_first_answer_must_match_even_an_unnamed_computer() {
+        let now = Instant::now();
+        let (mut browser, _) = browser();
+        let mut unnamed = desk();
+        unnamed.as_object_mut().unwrap().remove("computer");
+        hear_list(&mut browser, &list(&[unnamed]), now);
+        let choice = use_remote(1, "desk", "another computer · Chrome · desk");
+        assert!(browser.call(choice, now).is_none());
+        let (outbound, mut queued) = mpsc::unbounded_channel();
+        browser.link(Way::Remote("desk".into()), 1, outbound);
+        browser.receive(LIST, &list(&[desk()]), now);
+        assert!(!browser.browsers()[0].in_use);
+        assert_eq!(browser.label(), Some("another computer · Chrome · desk"));
+        let mut copy = desk();
+        copy["type"] = json!("browser");
+        let answers = browser.receive(1, &encoded(&copy), now);
+        assert_eq!(code(&answers[0]), "disconnected");
+        assert_eq!(sent(&mut queued), [json!({"type":"browser","id":"desk"})]);
+        browser.receive(LIST, &list(&[desk()]), now);
+        assert!(browser.look_afar(now + LOST_WAIT).is_empty());
+        assert_eq!(browser.connection(), Connection::Lost);
     }
 
     #[test]
@@ -4125,6 +4366,28 @@ mod tests {
     }
 
     #[test]
+    fn the_only_local_browser_wins_in_either_order_when_the_last_choice_is_absent() {
+        let now = Instant::now();
+        for is_local_first in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let (mut browser, _) = browser();
+            browser.last = LastBrowser::load(Some(root.path()));
+            browser.last.choose(&at("laptop", "home")).unwrap();
+            let others = list(&[desk()]);
+            if !is_local_first {
+                hear_list(&mut browser, &others, now);
+            }
+            let mut work = connect(&mut browser, 1, 1, "work", now);
+            if is_local_first {
+                hear_list(&mut browser, &others, now);
+            }
+            browser.expire(now + SETTLE_TIME);
+            assert_eq!(sent(&mut work), [open()]);
+            assert!(browser.look_afar(now + SETTLE_TIME).is_empty());
+        }
+    }
+
+    #[test]
     fn without_the_browser_chosen_last_on_another_computer_the_only_one_here_is_used() {
         let now = Instant::now();
         let root = tempfile::tempdir().unwrap();
@@ -4158,7 +4421,7 @@ mod tests {
             )
         };
         let answers = browser.receive(1, &lost(1), now);
-        assert_eq!(code(&answers[0]), "disconnected");
+        assert_eq!(code(&answers[0]), "outcome_unknown");
         let answers = browser.receive(1, &lost(2), now);
         assert_eq!(code(&answers[0]), "outcome_unknown");
         let message = answers[0].1.clone().unwrap_err().message;
@@ -4278,6 +4541,26 @@ mod tests {
             (browser, queued)
         };
 
+        let (mut browser, mut queued) = started();
+        assert!(browser.stop());
+        assert_eq!(sent(&mut queued), [json!({"type": "stop"})]);
+        let answers = browser.receive(1, &failed("stopped", true), now);
+        let error = answers[0].1.clone().unwrap_err();
+        assert_eq!(
+            error.data,
+            Some(json!({"code": "stopped", "not_run": true}))
+        );
+        assert!(error.message.contains("did nothing"));
+        assert!(error.message.contains("ask the user how to go on"));
+        assert!(!error.message.contains("again"));
+
+        let (mut browser, _queued) = started();
+        assert!(browser.stop());
+        let answers = browser.receive(1, &failed("outcome_unknown", false), now);
+        let message = &answers[0].1.as_ref().unwrap_err().message;
+        assert!(message.contains("Over.") && message.contains("ask the user how to go on"));
+        assert!(!message.contains("went away"));
+
         // The Daemon gave the files up before the call was sent.
         let (mut browser, _queued) = started();
         let answers = browser.receive(1, &failed("expired", true), now);
@@ -4323,6 +4606,8 @@ mod tests {
         let answers = browser.expire(late);
         assert_eq!(answers.len(), 1);
         assert_eq!(code(&answers[0]), "outcome_unknown");
+        let message = &answers[0].1.as_ref().unwrap_err().message;
+        assert!(message.contains("timed out") && !message.contains("stopped"));
         assert!(sent(&mut queued).is_empty());
     }
 

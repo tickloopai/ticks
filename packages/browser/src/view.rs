@@ -297,10 +297,11 @@ fn draw(
             lines.paragraph(&waiting_text(browser, zh), styles.muted_text);
         }
         Connection::Connecting => lines.line(
-            if zh {
-                "正在浏览器里打开本会话…"
-            } else {
-                "Opening this session in the browser…"
+            match (browser.is_opening_session(), zh) {
+                (true, true) => "正在浏览器里打开本会话…",
+                (true, false) => "Opening this session in the browser…",
+                (false, true) => "正在等浏览器确认身份…",
+                (false, false) => "Waiting for browser ID…",
             },
             styles.muted_text,
         ),
@@ -318,7 +319,7 @@ fn draw(
 /// What the card says while the user has to choose a browser: those there are to choose from.
 fn choose_text(browser: &Browser, zh: bool) -> String {
     let mut lines = vec![String::from(if zh {
-        "连着几个浏览器，告诉 Agent 用哪一个："
+        "请告诉 Agent 要用哪个浏览器："
     } else {
         "Tell the Agent which browser to use:"
     })];
@@ -335,10 +336,15 @@ fn choose_text(browser: &Browser, zh: bool) -> String {
 fn lost_text(browser: &Browser, zh: bool) -> String {
     let label = browser.label().unwrap_or_default();
     let others = browser.other_browsers().len();
-    let mut lines = vec![if zh {
-        format!("{label} 已断开。重新打开它，本会话会自动接上。")
-    } else {
-        format!("{label} went away. Open it again and this session goes on in it.")
+    let mut lines = vec![match (browser.has_unnamed_computer(), zh) {
+        (true, true) => format!("{label} 已断开。电脑没有名称，请告诉 Agent 重新选择浏览器。"),
+        (true, false) => format!(
+            "{label} went away. The computer had no name. Choose a browser again with the Agent."
+        ),
+        (false, true) => format!("{label} 已断开。重新打开它，本会话会自动接上。"),
+        (false, false) => {
+            format!("{label} went away. Open it again and this session goes on in it.")
+        }
     }];
     if others > 0 {
         lines.push(if zh {
@@ -903,7 +909,6 @@ mod tests {
             Setup {
                 session: Session::new(Some("hosted:4kqY8bXc2RnT0mWv7sLpQe"), None, 1),
                 socket_directory: PathBuf::from("/tmp/s"),
-                remote_socket_directory: None,
                 registration: Ok(vec![registration::Entry {
                     browser: "Google Chrome",
                     manifest: PathBuf::from("/m.json"),
@@ -1366,6 +1371,18 @@ mod tests {
     }
 
     #[test]
+    fn a_silent_host_is_still_identifying_its_browser() {
+        let mut browser = browser();
+        let (outbound, _queued) = mpsc::unbounded_channel();
+        browser.link(Way::Local(1), 1, outbound);
+        check(
+            &screen(&browser, 30, 6, true),
+            30,
+            &["Waiting for browser ID"],
+        );
+    }
+
+    #[test]
     fn a_waiting_card_says_why_no_browser_on_another_computer_can_be_used() {
         for (reason, zh, en) in [
             ("signed_out", "先用 /login 登录", "sign in with /login"),
@@ -1681,7 +1698,6 @@ mod tests {
             Setup {
                 session: Session::new(Some("hosted:4kqY8bXc2RnT0mWv7sLpQe"), None, 1),
                 socket_directory: PathBuf::from("/tmp/s"),
-                remote_socket_directory: None,
                 registration: Ok(vec![
                     registration::Entry {
                         browser: "Google Chrome",

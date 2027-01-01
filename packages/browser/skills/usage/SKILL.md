@@ -24,7 +24,7 @@ Then read the state once with `TickRead`, and go by its `connection`.
 | `connected` | Work: see "Calling the tools" |
 | `connecting` | Nothing: a `TickUpdate` shows what follows |
 | `waiting` | No browser is connected: see "Waiting for the browser" |
-| `choose` | Several browsers are connected: see "Choosing a browser" |
+| `choose` | The user must confirm a browser: see "Choosing a browser" |
 | `lost` | The browser in use went away: see "When the browser goes away" |
 | `refused` | Tell the user the `error`, which says what to do |
 
@@ -47,7 +47,7 @@ When `connection` is `waiting`, do not stop and hand the task back:
 
 ## When the browser goes away
 
-When `connection` is `lost`, the browser in use (`browser`) was closed, or the connection to its computer was lost, which is often over in seconds. The Tick goes on in it by itself once it is back.
+When `connection` is `lost`, the browser in use (`browser`) was closed, or the connection to its computer was lost, which is often over in seconds. If its label began with `another computer`, ask the user to choose again, even if that label returns. Otherwise the Tick resumes automatically once it is back.
 
 1. Do what needs no browser, or end the turn, subscribed to the Tick. Do not repeat an action, and do not take another browser.
 2. When a `TickUpdate` shows `connected`, read the page before you go on: what you did last may or may not have taken effect.
@@ -55,7 +55,7 @@ When `connection` is `lost`, the browser in use (`browser`) was closed, or the c
 
 ## Choosing a browser
 
-The user decides which browser you work in. With one connected there is nothing to choose, and the Tick takes the one the user chose last by itself.
+The user decides which browser you work in. The Tick takes the last choice if available, then the only browser on this computer. With none here it can take a single browser on a named computer.
 
 - When `connection` is `choose`, ask the user which of the `browsers` to use, by their `label`, then call `use_browser` with its `id` and `label`, copied as they are: the user may be asked to allow it, and reads the label there. When they cannot tell them apart, `show_browser` has one show its label in its own window. Two can have the same `id` on two computers: give `show_browser` the `label` too then.
 - One whose `label` begins with `another computer` is not taken again by itself after it went away: when it is back among the `browsers`, ask the user whether to go on in it.
@@ -69,15 +69,14 @@ The user decides which browser you work in. With one connected there is nothing 
 
 Use `TickDescribe` once after the browser connected, and work from that answer. Its description says how to work in a browser, including what is the user's own to do there: follow it. The tools come from the extension, so describe again only when a call is refused because its revision no longer matches, or after the browser connected anew.
 
-Then use `TickCall`. An action's receipt is its check, and it says what changed: read the page or the state again only when you need something the receipt does not say. Tickloop asks the user in this Chat when a call needs their approval; there is nothing to answer in the browser.
+Then use `TickCall`. An action's receipt is its check, and it says what changed: read the page or the state again only when you need something the receipt does not say. Tickloop asks for approval in this Chat. Older extensions may also ask in the browser. For `waiting_for_approval`, tell the user what needs approval and pass along the link in the error if present. Wait for their decision.
 
 A step that is the user's own is marked with the extension's `leave_to_user`. It stays in `pending`, and on the page, until your next call in that tab.
 
-An error with `not_run` did nothing: make the call again if it is still needed. Otherwise the error's `code` says what happened:
+When the user stops work (`stopped`), stop and ask how to go on, even with `not_run`. Otherwise `not_run` means the call did nothing and you may repeat it if still needed. For other errors check the `code`.
 
-- `outcome_unknown`: the browser went away or did not answer after an action was sent. Read the page to see what happened before you decide anything.
-- `disconnected`, `timed_out`: nothing was changed. Call again once the browser is connected.
-- `stopped`: the user stopped the browser's actions. Stop, and ask how to go on.
+- `outcome_unknown` means the call may have taken effect, even without approval. Check the relevant page, `tabs`, `pending` or destination file before deciding what to do.
+- After `use_browser` fails, check whether the choice was saved and read the current `connection` and `browser`. The session may still open after a timeout. A disconnection or timeout alone tells you nothing about what changed.
 
 ## Giving the user a screenshot
 

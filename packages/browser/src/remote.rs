@@ -17,8 +17,8 @@ pub const LIST_TIME: Duration = Duration::from_secs(5);
 /// choose one.
 const ASKED_TIME: Duration = Duration::from_secs(10 * 60);
 /// The pause before the list connection is tried again, doubled each time up to the longest.
-const FIRST_PAUSE: Duration = Duration::from_secs(1);
-const LONGEST_PAUSE: Duration = Duration::from_secs(60);
+pub(crate) const FIRST_PAUSE: Duration = Duration::from_secs(1);
+pub(crate) const LONGEST_PAUSE: Duration = Duration::from_secs(60);
 /// The most browsers kept of a list, so that the state stays small. An account has fewer.
 const MAX_BROWSERS: usize = 32;
 /// What a browser's computer is called when the list does not name it.

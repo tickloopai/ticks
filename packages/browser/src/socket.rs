@@ -11,7 +11,7 @@ use std::{
 };
 
 use tick_relay::{
-    ServedSocket,
+    REMOTE_BROWSERS_SOCKET, ServedSocket,
     peer::{self, Entry},
     remote_browsers_directory,
 };
@@ -57,6 +57,17 @@ pub fn default_directory() -> io::Result<PathBuf> {
 /// program uses, as each has an account of its own. None without a config root.
 pub fn remote_directory() -> Option<PathBuf> {
     remote_browsers_directory(&tick_packages::default_config_root()?).ok()
+}
+
+/// The runtime directory can change across logins. Keep the program entry locked while the
+/// address is unchanged, including while the Daemon checks the peer after connect returns.
+pub async fn connect_remote(client: &mut Option<Client>) -> Result<UnixStream, Unreachable> {
+    let directory = remote_directory().ok_or(Unreachable::Absent)?;
+    let socket = match client {
+        Some(socket) if socket.directory == directory => socket,
+        _ => client.insert(Client::new(directory)),
+    };
+    socket.connect_to(REMOTE_BROWSERS_SOCKET).await
 }
 
 /// Serves the first free socket in `directory`, creating the directory private to the user. Refused
@@ -120,7 +131,7 @@ impl Client {
 
     /// Connects to the socket `name`, in the user's private directory, and checks which program
     /// serves it before anything is sent or read. A missing directory is not made.
-    pub async fn connect_to(&mut self, name: &str) -> Result<UnixStream, Unreachable> {
+    async fn connect_to(&mut self, name: &str) -> Result<UnixStream, Unreachable> {
         let path = self.directory.join(name);
         if verify_private_directory(&self.directory, "the directory of the local sockets").is_err()
             || verify_own_socket(&path).is_err()

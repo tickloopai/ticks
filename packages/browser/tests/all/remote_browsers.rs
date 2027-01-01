@@ -220,7 +220,8 @@ fn answer(frames: &std_mpsc::Receiver<Value>, id: u64) -> Value {
 }
 
 #[test]
-fn a_browser_on_another_computer_serves_the_session_and_nothing_is_sent_twice_when_it_is_lost() {
+fn pty_a_browser_on_another_computer_serves_the_session_and_nothing_is_sent_twice_when_it_is_lost()
+{
     let home = Home::new();
     let daemon = Daemon::start(home.path());
     let session = "hosted:afar";
@@ -272,9 +273,51 @@ fn a_browser_on_another_computer_serves_the_session_and_nothing_is_sent_twice_wh
 }
 
 #[test]
-fn a_daemon_that_restarts_or_starts_late_is_found() {
+fn pty_a_call_refused_after_a_change_of_computer_stays_with_the_old_session() {
+    let home = Home::new();
+    let daemon = Daemon::start(home.path());
+    let session = "hosted:copy";
+    let (mut child, _tty, frames, _) =
+        hosted_browser(home.path(), &home.sockets(), session, "ticks");
+    let desk = listed("desk", "studio", "Work");
+    let browsers = daemon.list();
+    browsers.send(list(std::slice::from_ref(&desk)));
+    let browser = daemon.browser(&desk);
+    browser.open_session(session);
+    update_where(&frames, "connected");
+
+    call(&mut child, &frames, 1, "computer", json!({"tab_id": 4}));
+    let relayed = browser.receive();
+    assert_eq!(relayed["tool"], "computer");
+    let mut copy = listed("desk", "laptop", "Work");
+    browsers.send(list(std::slice::from_ref(&copy)));
+    browser.send(json!({"type":"result","id":relayed["id"],"ok":false,
+        "error":{"code":"not_linked","message":"The browser changed computers.","not_run":true}}));
+    assert_eq!(
+        answer(&frames, 1)["error"]["data"],
+        json!({"code":"not_linked","not_run":true})
+    );
+    copy["type"] = json!("browser");
+    browser.send(copy);
+    let lost = update_where(&frames, "lost");
+    assert_eq!(
+        lost["params"]["data"]["browser"]["label"],
+        "studio · Chrome · Work"
+    );
+    browser.assert_closed();
+    daemon.assert_no_connection();
+    stop(&mut child);
+    browsers.assert_closed();
+}
+
+#[test]
+fn pty_a_daemon_that_restarts_or_starts_late_is_found() {
     let home = Home::new();
     let session = "hosted:late";
+    let root = home.path().join(".tickloop");
+    let first = home.path().join("first");
+    std::fs::create_dir(&first).unwrap();
+    std::os::unix::fs::symlink(first, &root).unwrap();
     // Without a Daemon that serves the list, the Tick waits as ever.
     let (mut child, _tty, frames, _) =
         hosted_browser(home.path(), &home.sockets(), session, "ticks");
@@ -291,7 +334,16 @@ fn a_daemon_that_restarts_or_starts_late_is_found() {
     assert_eq!(listed_none["browsers"], json!([]));
     let note = listed_none["other_computers"].as_str().unwrap();
     assert!(note.contains("earlier version"), "{note}");
-    assert!(!socket_directory(home.path()).exists());
+    let before = socket_directory(home.path());
+    assert!(!before.exists());
+
+    // Change the resolved directory without changing the machine's runtime directory.
+    let second = home.path().join("second");
+    std::fs::create_dir(&second).unwrap();
+    let replacement = home.path().join("replacement");
+    std::os::unix::fs::symlink(second, &replacement).unwrap();
+    std::fs::rename(replacement, root).unwrap();
+    assert_ne!(socket_directory(home.path()), before);
 
     let desk = listed("desk", "studio", "Work");
     for _ in 0..2 {
@@ -308,7 +360,7 @@ fn a_daemon_that_restarts_or_starts_late_is_found() {
 }
 
 #[test]
-fn a_browser_here_and_those_elsewhere_are_listed_together_and_only_the_chosen_one_is_used() {
+fn pty_a_browser_here_and_those_elsewhere_are_listed_together_and_only_the_chosen_one_is_used() {
     let home = Home::new();
     let daemon = Daemon::start(home.path());
     let sockets = home.sockets();
@@ -367,7 +419,7 @@ fn a_browser_here_and_those_elsewhere_are_listed_together_and_only_the_chosen_on
 }
 
 #[test]
-fn a_link_taken_over_is_left_alone_until_the_user_wants_it_back() {
+fn pty_a_link_taken_over_is_left_alone_until_the_user_wants_it_back() {
     let home = Home::new();
     let daemon = Daemon::start(home.path());
     let (mut child, _tty, frames, _) =

@@ -163,7 +163,7 @@ Tick's own (`browsers`, `use_browser`, `show_browser`), `description`, `input_sc
 object, and `mutates`. A tool whose call can change anything outside its own result (click, type, navigate, open a tab,
 run JavaScript) **must** declare `mutates: true`: Tickloop decides by the Chat's permission mode whether such a call
 runs, and never repeats it on its own. Closing tabs the Agent itself opened and marking a step for the user are the
-exceptions. The extension asks the user nothing itself. Its encoded Tick descriptor, `guidance` included, must stay
+exceptions. The current extension leaves approvals to Tickloop. Its encoded Tick descriptor, `guidance` included, must stay
 within 512 KiB. The `revision` is a digest of `catalog`, the Tick's own tools, and the `id` and the computer of the
 browser, so the same catalog in the same browser keeps the same revision across reconnections, and a changed one makes
 Tickloop prepare its calls again. A call prepared, or allowed by the user, for one browser is therefore refused as stale
@@ -219,7 +219,7 @@ The host answers `welcome` once it serves the socket for this catalog, or `refus
 - `pending`: the steps left to the user in this session, which the Agent marks with the extension's `leave_to_user`, such
   as paying or entering a password: `kind` is `user_step`, `summary` is one line saying what to do, `tab_id` is the tab it
   is in, and `domain` the tab's site when it has one. An item goes when the Agent's next call works in that tab or the
-  tab is gone. An approval is never here: Tickloop asks for it in the Chat.
+  tab is gone. Tickloop asks for approvals in the Chat. Older extensions may also list their own browser approvals here and return an approval link in a `waiting_for_approval` error.
 - `last_event`, optional: one line on the latest change in this session's group the Agent did not make itself, such as a
   navigation, a tab opened or closed, or the user acting in the page.
 - `label`, optional: the session's name as the browser shows it, on its tab group and in the side panel, such as
@@ -469,6 +469,10 @@ there are none.
    goes away (the browser closed, or the host stopped serving), every Tick's connection ends: the calls in flight of the
    Ticks that used it fail as below, and each of them waits for that browser.
 
+The Tick waits up to 10 seconds for the first `browser` and another 10 seconds after `open` for `hello`.
+On silence it closes that connection and retries after a second, doubling the pause up to a minute until
+a session opens. It never replays a call. The user can choose another browser meanwhile.
+
 A Tick that was refused shows the refusal and tries again every 10 seconds; a connection that works later replaces it. A
 host the Tick itself does not know is looked at every second with the other sockets, so the Tick goes on soon after that
 browser restarted.
@@ -481,7 +485,7 @@ the Ticks on a Unix domain socket:
 
 - the directory `<base>/remote-browsers-<uid>/<key>`, with `<base>` as above and `<key>` the first 16 hexadecimal digits
   of the SHA-256 of Tickloop's config root, its symbolic links resolved: each config root has an account of its own. The
-  socket in it is `sock`.
+  socket in it is `sock`. The Tick resolves this directory for each connection, as the base can change across logins.
 - Who may connect, the framing and its limits are as for the native hosts' sockets, with the Daemon as the host.
 
 A Tick makes neither the directory nor the socket. Without them, as with a Tickloop from before them or one whose Daemon
@@ -536,8 +540,8 @@ minute; a call of `browsers` tries at once. After `taken_over` it makes none unt
 ```
 
 The list has one browser with an `id` at a time. A copy of its profile on another computer can take its place there, also
-while the connection is open. So when the answer, or a later `browser`, names another computer than before, or none any
-more, the Tick closes the connection, which ends the session there, and waits. It does not show a label there either.
+while the connection is open. The first answer must match the chosen id and computer, including a missing name. Only a later
+`browser` may supply a missing name. On a mismatch, a change of name or its disappearance, the Tick closes the connection, which ends the session there, and waits. It does not show a label there either.
 
 The Daemon answers `browser`, or `refused` (code `not_linked`) when that browser is not connected now. From then on it is
 the browser's host: what "Tick ↔ native host" says of the messages and their order holds. The exceptions are:
@@ -545,7 +549,7 @@ the browser's host: what "Tick ↔ native host" says of the messages and their o
 - `deadline_ms` is not passed on, as the two computers need not agree on the time; `timeout_ms` is.
 - A call that reaches the Daemon after the browser left is answered with `code: "not_linked"` and `not_run: true`. One
   that was under way when the connection to the browser was lost is answered with `code: "outcome_unknown"`; the Tick
-  then says the same as when a native host goes away under a call.
+  passes on the reason the Daemon gave.
 - The connection ends when the browser leaves the list. The Tick connects again once the list has it again.
 
 Neither the Daemon nor the Tick sends a call again.
@@ -575,8 +579,9 @@ A browser on this computer gets the paths in `args` and opens the files itself.
 A Tick uses one browser at a time. When it starts, and while it uses none:
 
 1. the one the user chose last, when it is connected;
-2. or else the only one connected, unless it is on another computer whose name is not known;
-3. or else none: the state's `connection` is `choose` and lists them in `browsers`, for the Agent to ask the user.
+2. or else the only browser connected on this computer;
+3. or else, with none here, the only browser listed by the Daemon, provided its computer has a name;
+4. or else none: the state's `connection` is `choose` and lists them in `browsers`, for the Agent to ask the user.
 
 **The same browser** is one with the same `id` that is certainly on the same computer: both are reached through a host on
 this one, or the names of both computers are known and equal. A browser profile copied to another computer, as when the
@@ -586,7 +591,7 @@ used only when the user chooses it, again each time it went away. This one rule 
 chosen last and for the one that is waited for. The extension learns its computer's name from `tick-browser` a moment
 after it starts, so a browser of this computer can be there twice until then.
 
-Browsers on other computers count as those on this one do. A browser the Daemon lists that also serves a socket here is
+A browser the Daemon lists that also serves a socket here is
 there once, and is used through its own socket. Only while the Tick uses it through the Daemon already
 does it stay there, until that ends; and when its own host went away for more than 15 seconds while the Daemon has it, the
 session goes on through the Daemon.
@@ -601,7 +606,7 @@ Tickloop's config root, from which a Tick opened later takes it. Changing it in 
 are, so two Chats can use two browsers.
 
 **Once a Tick uses a browser it never goes on in another by itself.** When that browser goes away, `connection` is `lost`
-and names it, and the Tick waits for the same browser, however long that takes; it opens its session there again by itself.
+and names it, and the Tick waits for the same browser, however long that takes; it opens its session there again by itself unless the remote computer had no name. In that case the user must choose again.
 For the first 15 seconds the `hint` says to wait a moment, as after a lost connection, and then to tell the user.
 Another browser, also the only one left, is used only when `use_browser` says so. This holds with one browser too.
 
@@ -639,10 +644,10 @@ reports the connection, the directory of the local sockets, the native messaging
 state has `extension_outdated`, a text that names both versions and how to update. The tools it has go on working. An equal
 or a newer version is never called outdated, nor is one that is not a version.
 
-A call in flight when the host goes away, or that gets no `result` within 55 seconds, fails with Tick error -32000. For
-a tool declared `mutates: true` the error says its outcome is unknown and is not to be repeated before the page has been
-read again (`data.code` is `outcome_unknown`); a query fails with `data.code` `disconnected` or `timed_out`. Nothing is
-resent.
+A call in flight when the host goes away, or that gets no `result` within 55 seconds, fails with Tick error -32000. Its
+`data.code` is `outcome_unknown` regardless of approval requirements. Check the page, tabs, pending steps or
+destination file before deciding what to do. Nothing is resent. A failed `use_browser` says whether the choice
+was saved. Check the current connection before choosing again, since the session may still open after a timeout.
 
 A user with a browser on this computer who does not ask for one elsewhere hears nothing of the browsers on other
 computers, signed in or not.
