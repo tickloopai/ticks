@@ -107,8 +107,8 @@ const LONG_LOST_HINT: &str = "The browser this Chat uses went away and did not c
 /// directory.
 const CHAT_METHOD: &str = "tick/chat";
 
-/// The code of a call that may have run although its answer never came.
 const STOPPED: &str = "stopped";
+/// The code of a call that may have run although its answer never came.
 const OUTCOME_UNKNOWN: &str = "outcome_unknown";
 
 /// The answer to one `tick/call`, by its request id.
@@ -173,7 +173,7 @@ pub enum Connection {
     Waiting,
     /// A browser connected and has not said who it is, or the session is being opened.
     Connecting,
-    /// Several browsers are connected, and the user has to choose one.
+    /// The user has to confirm a browser.
     Choose,
     /// The session is open, in an extension of this version.
     Connected { version: String },
@@ -378,7 +378,7 @@ pub struct Browser {
     in_use: Option<InUse>,
     /// Since when a browser said who it is while none is in use.
     found_at: Option<Instant>,
-    /// Several browsers are connected, and the user has to choose.
+    /// The user has to confirm a browser.
     must_choose: bool,
     choosing: Option<Choosing>,
     state: BrowserState,
@@ -590,7 +590,9 @@ impl Browser {
                     in_use: self.in_use.as_ref().is_some_and(|in_use| {
                         if self.uses(&in_use.way) {
                             // The list can already have a copy under the id of the one in use.
-                            in_use.way == one.way && in_use.identity.is_still(&one.identity)
+                            in_use.way == one.way
+                                && (!one.way.is_remote()
+                                    || in_use.identity.matches_listing(&one.identity))
                         } else {
                             in_use.identity.is_same(&one.identity)
                         }
@@ -934,9 +936,8 @@ impl Browser {
     }
 
     /// Takes a browser to use, while none is in use: the one the user chose last, as soon as it is
-    /// connected, or else the only local browser or the sole named remote, once every host said who its browser is and the others had
-    /// time to be found. One on a computer without a name can be a copy of another browser, and is
-    /// left to the user.
+    /// connected. Once discovery settles, prefer the only local browser. With none here, take
+    /// a sole remote browser only if its computer has a name.
     fn settle(&mut self, now: Instant) {
         if self.in_use.is_some() {
             return;
@@ -1113,7 +1114,7 @@ impl Browser {
             .chain(to_name.map(|listed| &listed.identity))
             .any(|wanted| {
                 if is_first {
-                    wanted.id != identity.id || wanted.computer != identity.computer
+                    !wanted.matches_listing(&identity)
                 } else {
                     !wanted.is_still(&identity)
                 }
@@ -1408,7 +1409,7 @@ impl Browser {
             .is_some_and(|linked| {
                 linked
                     .identity(browser.other_computer)
-                    .is_still(&browser.identity)
+                    .matches_listing(&browser.identity)
             });
         match &browser.way {
             Way::Remote(id) if !is_linked => {
@@ -4163,6 +4164,9 @@ mod tests {
         assert!(browser.call(choice, now).is_none());
         let (outbound, mut queued) = mpsc::unbounded_channel();
         browser.link(Way::Remote("desk".into()), 1, outbound);
+        browser.receive(LIST, &list(&[desk()]), now);
+        assert!(!browser.browsers()[0].in_use);
+        assert_eq!(browser.label(), Some("another computer · Chrome · desk"));
         let mut copy = desk();
         copy["type"] = json!("browser");
         let answers = browser.receive(1, &encoded(&copy), now);

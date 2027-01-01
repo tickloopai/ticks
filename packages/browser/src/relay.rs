@@ -367,6 +367,11 @@ impl Identity {
         self.id == other.id && (is_here || is_one_computer)
     }
 
+    /// A list update cannot supply a missing computer name. Only the same live connection can.
+    pub fn matches_listing(&self, other: &Self) -> bool {
+        self.id == other.id && self.computer == other.computer
+    }
+
     /// Whether the browser behind a connection, known as this one, is still that when it is said to
     /// be `now`. Another browser can take its place; only a name that was missing can come.
     pub fn is_still(&self, now: &Self) -> bool {
