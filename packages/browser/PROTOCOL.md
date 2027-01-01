@@ -485,7 +485,7 @@ the Ticks on a Unix domain socket:
 
 - the directory `<base>/remote-browsers-<uid>/<key>`, with `<base>` as above and `<key>` the first 16 hexadecimal digits
   of the SHA-256 of Tickloop's config root, its symbolic links resolved: each config root has an account of its own. The
-  socket in it is `sock`.
+  socket in it is `sock`. The Tick resolves this directory for each connection, as the base can change across logins.
 - Who may connect, the framing and its limits are as for the native hosts' sockets, with the Daemon as the host.
 
 A Tick makes neither the directory nor the socket. Without them, as with a Tickloop from before them or one whose Daemon

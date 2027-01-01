@@ -28,7 +28,7 @@ use tick_market::{
 };
 use tick_protocol::{FileArguments, INVALID_PARAMS, TOOL_FAILED};
 use tick_provider::error::{Error, Result};
-use tick_relay::{REMOTE_BROWSERS_SOCKET, frame};
+use tick_relay::frame;
 use tick_sdk::stream::{InboundFrame, RpcError, TickStream, ToolRequest};
 use tokio::{
     io::AsyncWriteExt,
@@ -163,8 +163,6 @@ impl Session {
 pub struct Setup {
     pub session: Session,
     pub socket_directory: PathBuf,
-    /// Where Tickloop's Daemon serves the browsers on other computers; none without a config root.
-    pub remote_socket_directory: Option<PathBuf>,
     pub registration: std::result::Result<Vec<registration::Entry>, String>,
 }
 
@@ -2043,7 +2041,7 @@ pub fn hint(setup: &Setup) -> String {
 pub fn status_report(setup: &Setup) -> Value {
     json!({
         "socket_directory": setup.socket_directory,
-        "remote_socket_directory": setup.remote_socket_directory,
+        "remote_socket_directory": socket::remote_directory(),
         "host_name": HOST_NAME,
         "extension_ids": EXTENSION_IDS,
         "expected_extension_version": EXTENSION_VERSION,
@@ -2069,7 +2067,6 @@ pub async fn run(settings: &Settings, size: Option<Size>, socket_directory: Path
         Setup {
             session: Session::current(),
             socket_directory,
-            remote_socket_directory: socket::remote_directory(),
             registration,
         },
         LastBrowser::load(tick_packages::default_config_root().as_deref()),
@@ -2118,11 +2115,7 @@ async fn run_live<
     let (inbound_sender, mut inbound) = mpsc::channel::<(u64, Option<Vec<u8>>)>(INBOUND_CAPACITY);
     let mut connections = Connections::new(inbound_sender);
     let mut sockets = socket::Client::new(browser.setup().socket_directory.clone());
-    let mut remote_socket = browser
-        .setup()
-        .remote_socket_directory
-        .clone()
-        .map(socket::Client::new);
+    let mut remote_socket = None;
     let mut view = View::default();
     let mut frames = tokio::time::interval(FRAME_INTERVAL);
     frames.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -2183,10 +2176,7 @@ async fn run_live<
                     }
                 }
                 for target in browser.look_afar(Instant::now()) {
-                    let connected = match &mut remote_socket {
-                        Some(socket) => socket.connect_to(REMOTE_BROWSERS_SOCKET).await,
-                        None => Err(Unreachable::Absent),
-                    };
+                    let connected = socket::connect_remote(&mut remote_socket).await;
                     let now = Instant::now();
                     match (target, connected.map(|stream| connections.add(stream))) {
                         (Target::List, Ok((generation, outbound))) => {
@@ -2469,7 +2459,6 @@ mod tests {
             Setup {
                 session: Session::new(Some(SESSION), Some(Path::new("/work/ticks")), 1),
                 socket_directory: PathBuf::from("/tmp/tick-browser-501"),
-                remote_socket_directory: None,
                 registration: Ok(Vec::new()),
             },
             LastBrowser::default(),
@@ -3807,7 +3796,6 @@ mod tests {
         let mut setup = Setup {
             session: Session::new(Some(SESSION), None, 1),
             socket_directory: PathBuf::from("/tmp/s"),
-            remote_socket_directory: None,
             registration: Ok(Vec::new()),
         };
         assert!(hint(&setup).starts_with("No Chrome"));

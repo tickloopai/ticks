@@ -314,6 +314,10 @@ fn pty_a_call_refused_after_a_change_of_computer_stays_with_the_old_session() {
 fn pty_a_daemon_that_restarts_or_starts_late_is_found() {
     let home = Home::new();
     let session = "hosted:late";
+    let root = home.path().join(".tickloop");
+    let first = home.path().join("first");
+    std::fs::create_dir(&first).unwrap();
+    std::os::unix::fs::symlink(first, &root).unwrap();
     // Without a Daemon that serves the list, the Tick waits as ever.
     let (mut child, _tty, frames, _) =
         hosted_browser(home.path(), &home.sockets(), session, "ticks");
@@ -330,7 +334,16 @@ fn pty_a_daemon_that_restarts_or_starts_late_is_found() {
     assert_eq!(listed_none["browsers"], json!([]));
     let note = listed_none["other_computers"].as_str().unwrap();
     assert!(note.contains("earlier version"), "{note}");
-    assert!(!socket_directory(home.path()).exists());
+    let before = socket_directory(home.path());
+    assert!(!before.exists());
+
+    // Change the resolved directory without changing the machine's runtime directory.
+    let second = home.path().join("second");
+    std::fs::create_dir(&second).unwrap();
+    let replacement = home.path().join("replacement");
+    std::os::unix::fs::symlink(second, &replacement).unwrap();
+    std::fs::rename(replacement, root).unwrap();
+    assert_ne!(socket_directory(home.path()), before);
 
     let desk = listed("desk", "studio", "Work");
     for _ in 0..2 {

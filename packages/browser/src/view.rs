@@ -909,7 +909,6 @@ mod tests {
             Setup {
                 session: Session::new(Some("hosted:4kqY8bXc2RnT0mWv7sLpQe"), None, 1),
                 socket_directory: PathBuf::from("/tmp/s"),
-                remote_socket_directory: None,
                 registration: Ok(vec![registration::Entry {
                     browser: "Google Chrome",
                     manifest: PathBuf::from("/m.json"),
@@ -1699,7 +1698,6 @@ mod tests {
             Setup {
                 session: Session::new(Some("hosted:4kqY8bXc2RnT0mWv7sLpQe"), None, 1),
                 socket_directory: PathBuf::from("/tmp/s"),
-                remote_socket_directory: None,
                 registration: Ok(vec![
                     registration::Entry {
                         browser: "Google Chrome",
