@@ -606,7 +606,7 @@ Tickloop's config root, from which a Tick opened later takes it. Changing it in 
 are, so two Chats can use two browsers.
 
 **Once a Tick uses a browser it never goes on in another by itself.** When that browser goes away, `connection` is `lost`
-and names it, and the Tick waits for the same browser, however long that takes; it opens its session there again by itself.
+and names it, and the Tick waits for the same browser, however long that takes; it opens its session there again by itself unless the remote computer had no name. In that case the user must choose again.
 For the first 15 seconds the `hint` says to wait a moment, as after a lost connection, and then to tell the user.
 Another browser, also the only one left, is used only when `use_browser` says so. This holds with one browser too.
 

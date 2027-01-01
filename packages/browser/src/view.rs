@@ -319,7 +319,7 @@ fn draw(
 /// What the card says while the user has to choose a browser: those there are to choose from.
 fn choose_text(browser: &Browser, zh: bool) -> String {
     let mut lines = vec![String::from(if zh {
-        "连着几个浏览器，告诉 Agent 用哪一个："
+        "请告诉 Agent 要用哪个浏览器："
     } else {
         "Tell the Agent which browser to use:"
     })];
@@ -336,10 +336,15 @@ fn choose_text(browser: &Browser, zh: bool) -> String {
 fn lost_text(browser: &Browser, zh: bool) -> String {
     let label = browser.label().unwrap_or_default();
     let others = browser.other_browsers().len();
-    let mut lines = vec![if zh {
-        format!("{label} 已断开。重新打开它，本会话会自动接上。")
-    } else {
-        format!("{label} went away. Open it again and this session goes on in it.")
+    let mut lines = vec![match (browser.has_unnamed_computer(), zh) {
+        (true, true) => format!("{label} 已断开。电脑没有名称，请告诉 Agent 重新选择浏览器。"),
+        (true, false) => format!(
+            "{label} went away. The computer had no name. Choose a browser again with the Agent."
+        ),
+        (false, true) => format!("{label} 已断开。重新打开它，本会话会自动接上。"),
+        (false, false) => {
+            format!("{label} went away. Open it again and this session goes on in it.")
+        }
     }];
     if others > 0 {
         lines.push(if zh {

@@ -95,7 +95,7 @@ pub const LONG_WAIT: Duration = Duration::from_secs(60);
 const LONG_WAIT_NOTE: &str = "No extension has connected for over a minute: Chrome, Chromium or Edge may not be open, the Tickloop extension may not be installed or enabled in it, or it is between tries, which come at most 30 seconds apart; opening the extension's side panel tries at once.";
 
 /// What the state says while the user has to choose a browser.
-const CHOOSE_HINT: &str = "Several browsers are connected and none was chosen. Ask the user which one to use, naming each by its label, then call use_browser with its id and label. When the user cannot tell them apart, show_browser has one show its label in its own window.";
+const CHOOSE_HINT: &str = "Ask the user to confirm which browser to use by label, then call use_browser with its id and label. When the user cannot tell them apart, show_browser has one show its label in its own window.";
 /// What the state says once the browser in use went away.
 const LOST_HINT: &str = "The browser this Chat uses went away. It may be back in a moment, and the Tick then goes on in it by itself: do meanwhile what needs no browser. Once it is back, read the page before you repeat anything.";
 /// What the state says once it did not come back within `LOST_WAIT`.
@@ -508,6 +508,12 @@ impl Browser {
         self.in_use
             .as_ref()
             .is_some_and(|in_use| in_use.way.is_remote())
+    }
+
+    pub fn has_unnamed_computer(&self) -> bool {
+        self.in_use
+            .as_ref()
+            .is_some_and(|used| used.way.is_remote() && used.identity.computer.is_none())
     }
 
     /// Why there is no browser on another computer, when the Tick looks for one because none on
@@ -1766,8 +1772,14 @@ impl Browser {
                 data["browser"] = self.used();
                 data["browsers"] = json!(self.other_browsers());
                 let is_long = matches!(self.stage(), Some(Stage::Gone { is_long: true, .. }));
-                data["hint"] = if is_long {
+                if is_long {
                     data["long_wait"] = json!(true);
+                }
+                data["hint"] = if self.has_unnamed_computer() {
+                    json!(
+                        "The computer had no name. Ask the user to choose again from browsers before calling use_browser, even if the same label returns."
+                    )
+                } else if is_long {
                     json!(LONG_LOST_HINT)
                 } else {
                     json!(LOST_HINT)
@@ -4129,6 +4141,13 @@ mod tests {
         hear_list(&mut fresh, &unnamed_list, now);
         fresh.expire(now + SETTLE_TIME);
         assert_eq!(fresh.data()["connection"], "choose");
+        assert!(!fresh.data()["hint"].as_str().unwrap().contains("Several"));
+        assert!(
+            browser.data()["hint"]
+                .as_str()
+                .unwrap()
+                .contains("choose again")
+        );
 
         // Once its name comes while it is in use, it is known by that from then on.
         assert!(browser.call(use_remote(2, "work", label), now).is_none());

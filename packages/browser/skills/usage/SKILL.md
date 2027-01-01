@@ -24,7 +24,7 @@ Then read the state once with `TickRead`, and go by its `connection`.
 | `connected` | Work: see "Calling the tools" |
 | `connecting` | Nothing: a `TickUpdate` shows what follows |
 | `waiting` | No browser is connected: see "Waiting for the browser" |
-| `choose` | Several browsers are connected: see "Choosing a browser" |
+| `choose` | The user must confirm a browser: see "Choosing a browser" |
 | `lost` | The browser in use went away: see "When the browser goes away" |
 | `refused` | Tell the user the `error`, which says what to do |
 
@@ -47,7 +47,7 @@ When `connection` is `waiting`, do not stop and hand the task back:
 
 ## When the browser goes away
 
-When `connection` is `lost`, the browser in use (`browser`) was closed, or the connection to its computer was lost, which is often over in seconds. The Tick goes on in it by itself once it is back.
+When `connection` is `lost`, the browser in use (`browser`) was closed, or the connection to its computer was lost, which is often over in seconds. If its label began with `another computer`, ask the user to choose again, even if that label returns. Otherwise the Tick resumes automatically once it is back.
 
 1. Do what needs no browser, or end the turn, subscribed to the Tick. Do not repeat an action, and do not take another browser.
 2. When a `TickUpdate` shows `connected`, read the page before you go on: what you did last may or may not have taken effect.
