@@ -609,9 +609,11 @@ is there.
 **After a first registration** a browser of this computer comes first. When this start of the Tick wrote or replaced a
 native messaging manifest (see "Native messaging registration"), the extension finds the host only at its next try, up to
 30 seconds later. Until then its browser may be known through the account alone, as one on "another computer". So for 32
-seconds the Tick neither takes nor offers a browser on another computer, not even the one chosen last: `connection` stays
-`waiting`, with `just_registered: true`. The first browser of this computer that says who it is ends that at once, and so
-does a call of `browsers` with `other_computers: true`. A Tick that wrote no manifest does not wait.
+seconds the Tick neither takes nor offers a browser on another computer: `connection` stays `waiting`, with
+`just_registered: true` from when the list has such a browser. While it has none, the state is that of any wait. The
+first browser of this computer that says who it is ends that at once, and so does a call of `browsers` with
+`other_computers: true`. A Tick that wrote no manifest does not wait, nor does one whose user last chose a browser on
+another computer.
 
 `use_browser` chooses or changes the browser. Only that writes the choice down, in the file `browser/last-browser.json` in
 Tickloop's config root, from which a Tick opened later takes it. Changing it in one Chat leaves the other Chats where they
@@ -651,7 +653,7 @@ reports the connection, the directory of the local sockets, the native messaging
 
 | `connection` | When | The state also has |
 | --- | --- | --- |
-| `waiting` | no browser is connected | a `hint`, which also says how to install the extension; `install_url` once it has a store page; `just_registered: true` while a browser of this computer is expected after a first registration, and the `hint` says to wait for it; after a minute `long_wait: true`, and the `hint` names the likely reasons; `other_computers`, why none on another computer can be used, when that is known |
+| `waiting` | no browser is connected | a `hint`, which also says how to install the extension; `install_url` once it has a store page; `just_registered: true` while browsers on other computers are held back after a first registration, and the `hint` says to wait for one of this computer; after a minute `long_wait: true`, and the `hint` names the likely reasons; `other_computers`, why none on another computer can be used, when that is known |
 | `connecting` | a browser connected and has not said who it is, or the session is being opened | |
 | `choose` | several are connected and none is in use | `browsers`, as the tool lists them, and a `hint` |
 | `connected` | the session is open | `browser` (`id`, `label`, and `other_computer: true` when it is on another one), `extension_version`, `different_accounts` when the extension on this computer is signed in to another account than Tickloop here, naming both, the session's `tabs`, `pending` and `last_event`, and its `label` and `group_color` when the extension names them |
