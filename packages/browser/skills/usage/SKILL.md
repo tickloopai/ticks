@@ -45,7 +45,7 @@ When `connection` is `waiting`, do not stop and hand the task back:
 
 The user decides which browser you work in. With one connected there is nothing to choose, and the Tick takes the one the user chose last by itself.
 
-- When `connection` is `choose`, ask the user which of the `browsers` to use, by their `label`, then call `use_browser` with its `id`. When they cannot tell them apart, `show_browser` has one show its label in its own window.
+- When `connection` is `choose`, ask the user which of the `browsers` to use, by their `label`, then call `use_browser` with its `id` and `label`, copied as they are: the user may be asked to allow it, and reads the label there. When they cannot tell them apart, `show_browser` has one show its label in its own window.
 - When the user wants another browser, or you need to see which there are, `browsers` lists them.
 - Use another browser in place of one that is `lost` only when the user says so, also when it is the only one left. Its tabs and the sites it is signed in to are others.
 

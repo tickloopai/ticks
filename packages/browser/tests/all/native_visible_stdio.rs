@@ -579,7 +579,7 @@ fn of_two_browsers_the_agent_uses_the_chosen_one_and_never_the_other_by_itself()
         &mut child,
         2,
         "tick/call",
-        json!({"tool": "use_browser", "args": {"browser": "id-personal"}, "revision": revision}),
+        json!({"tool": "use_browser", "args": {"browser": "id-personal", "label": browsers[1]["label"]}, "revision": revision}),
     );
     assert_eq!(personal.receive()["type"], "session_opened");
     let chosen = frame_where(&frames, |frame| frame["id"] == 2);

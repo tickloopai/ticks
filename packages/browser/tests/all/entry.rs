@@ -38,7 +38,9 @@ fn describe_offers_only_the_ticks_own_tools_before_the_extension_connects() {
     let tools = browser["tools"].as_array().unwrap();
     let names: Vec<_> = tools.iter().map(|tool| &tool["name"]).collect();
     assert_eq!(names, ["status", "browsers", "use_browser", "show_browser"]);
-    assert!(tools.iter().all(|tool| tool["mutates"] == false));
+    for tool in tools {
+        assert_eq!(tool["mutates"], tool["name"] == "use_browser", "{tool}");
+    }
 }
 
 #[test]

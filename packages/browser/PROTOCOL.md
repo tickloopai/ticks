@@ -129,7 +129,7 @@ that name and the group's color in the session's state (`label` and `group_color
 the user can match the card in the terminal with the group in the browser.
 
 One host serves any number of sessions at once. Each has its own tab group, state, steps left to the user and calls in the
-extension; the catalog is the extension's, the same for every session, with the same `revision`.
+extension; the catalog is the extension's, the same for every session in one browser, with the same `revision`.
 
 ## Extension ↔ native host
 
@@ -161,8 +161,10 @@ object, and `mutates`. A tool whose call can change anything outside its own res
 run JavaScript) **must** declare `mutates: true`: Tickloop decides by the Chat's permission mode whether such a call
 runs, and never repeats it on its own. Closing tabs the Agent itself opened and marking a step for the user are the
 exceptions. The extension asks the user nothing itself. Its encoded Tick descriptor, `guidance` included, must stay
-within 512 KiB. The `revision` is a digest of `catalog`, so the same catalog keeps the same revision across
-reconnections and a changed one makes Tickloop prepare its calls again.
+within 512 KiB. The `revision` is a digest of `catalog`, the Tick's own tools and the `id` of the browser, so the same
+catalog in the same browser keeps the same revision across reconnections, and a changed one makes Tickloop prepare its
+calls again. A call prepared, or allowed by the user, for one browser is therefore refused as stale once the Tick uses
+another one, also when both have the same tools.
 
 `browser`, optional: who this browser is, as no interface of Chrome tells a program which profile it talks to.
 
@@ -482,13 +484,15 @@ A browser is named for people by its computer, its product and its own name, tho
 
 ## What the Agent sees
 
-The Tick always offers three tools of its own, all `mutates: false`. In `tick/describe` they follow the extension's; a
-catalog with a tool of the same name is refused.
+The Tick always offers three tools of its own. In `tick/describe` they follow the extension's; a catalog with a tool of
+the same name is refused. `use_browser` is `mutates: true`: another browser can be signed in to other accounts, where
+reading is not reviewed, so a page must not be able to talk the Agent into it. Whoever allows the call goes by its
+`label`. The other two are `mutates: false`. What the Tick takes by itself when it starts is no call and asks nothing.
 
 | Tool | Arguments | Does |
 | --- | --- | --- |
 | `browsers` | none | lists the connected browsers, each with its `id`, its `label`, whether it is `in_use`, and whether it was `last_chosen` |
-| `use_browser` | `browser`, an `id` | uses that browser from now on, and answers once the session is open there. Refused while a call is running or waits for the user's approval |
+| `use_browser` | `browser`, an `id`, and `label`, what it is called | uses that browser from now on, and answers once the session is open there. Refused while a call is running, and, with the right label in the error, when `label` is not the one `browsers` gives for that `id` (`data.code` is `label_mismatch`) |
 | `show_browser` | `browser`, an `id`, optional | has that browser, or the one in use, show its label in its own window for a few seconds |
 
 Until the extension of the browser in use is connected, `tick/describe` offers `status` beside them, a query tool that

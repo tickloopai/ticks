@@ -79,7 +79,7 @@ pub const LONG_WAIT: Duration = Duration::from_secs(60);
 const LONG_WAIT_NOTE: &str = "No extension has connected for over a minute: Chrome, Chromium or Edge may not be open, the Tickloop extension may not be installed or enabled in it, or it is between tries, which come at most 30 seconds apart; opening the extension's side panel tries at once.";
 
 /// What the state says while the user has to choose a browser.
-const CHOOSE_HINT: &str = "Several browsers are connected and none was chosen. Ask the user which one to use, naming each by its label, then call use_browser with its id. When the user cannot tell them apart, show_browser has one show its label in its own window.";
+const CHOOSE_HINT: &str = "Several browsers are connected and none was chosen. Ask the user which one to use, naming each by its label, then call use_browser with its id and label. When the user cannot tell them apart, show_browser has one show its label in its own window.";
 /// What the state says once the browser in use went away.
 const LOST_HINT: &str = "The browser this Chat uses went away. Tell the user, and stop working in the browser; the Tick goes on in it by itself once it is open again. Use another browser only when the user says so, with use_browser.";
 
@@ -663,7 +663,8 @@ impl Browser {
     /// its catalog.
     fn opened(&mut self, slot: usize, hello: HostHello, now: Instant) -> Vec<Answer> {
         let version = hello.version();
-        if let Err(error) = self.catalog.serve(hello.catalog, hello.guidance) {
+        let browser = self.in_use.as_ref().map_or("", |in_use| in_use.id.as_str());
+        if let Err(error) = self.catalog.serve(browser, hello.catalog, hello.guidance) {
             return self.refuse(slot, format!("the extension's catalog: {error}"), now);
         }
         let was_open = self.is_connected();
@@ -801,12 +802,17 @@ impl Browser {
         request: ToolRequest,
         now: Instant,
     ) -> std::result::Result<Option<Value>, RpcError> {
-        let id = browser_argument(&request.args)?.ok_or_else(|| {
-            RpcError::new(
+        let (Some(id), Some(label)) = (
+            browser_argument(&request.args)?,
+            request.args.get("label").and_then(Value::as_str),
+        ) else {
+            return Err(RpcError::new(
                 INVALID_PARAMS,
-                format!("{USE_BROWSER_TOOL} needs browser, the id of one"),
-            )
-        })?;
+                format!(
+                    "{USE_BROWSER_TOOL} needs browser, the id of one, and label, what it is called"
+                ),
+            ));
+        };
         if self.has_calls() {
             return Err(RpcError::new(
                 TOOL_FAILED,
@@ -814,15 +820,18 @@ impl Browser {
             )
             .with_data(json!({"code": "busy"})));
         }
-        // The user approves a call for the browser in use, so it must not run in another one.
-        if self.awaits_approval {
+        let browser = self.connected_browser(id)?;
+        // Who allowed the call went by the label, so it must be this browser's.
+        if label.trim() != browser.label {
             return Err(RpcError::new(
                 TOOL_FAILED,
-                "a call for the browser in use waits for the user's approval; choose another one once it is settled",
+                format!(
+                    "the browser with this id is called {:?}, not as the call names it, so nothing was done; call again with that label if it is the one the user chose",
+                    browser.label
+                ),
             )
-            .with_data(json!({"code": "busy"})));
+            .with_data(json!({"code": "label_mismatch"})));
         }
-        let browser = self.connected_browser(id)?;
         let unwritten = self
             .last
             .choose(&browser.id)
@@ -1663,7 +1672,7 @@ mod tests {
         ToolRequest {
             id: json!(id),
             tool: USE_BROWSER_TOOL.to_owned(),
-            args: json!({"browser": browser}),
+            args: json!({"browser": browser, "label": format!("mini · Chrome · {browser}")}),
         }
     }
 
@@ -2001,23 +2010,51 @@ mod tests {
     }
 
     #[test]
-    fn the_browser_is_not_changed_under_a_call_that_waits_for_approval() {
-        let (mut browser, _, _queued) = connected();
+    fn a_call_prepared_for_one_browser_is_stale_in_another_with_the_same_tools() {
+        let (mut browser, catalog) = browser();
+        let now = Instant::now();
+        let tools = hello(&[("read_page", false), ("computer", true)]);
+        let _work = connect(&mut browser, 1, 1, "work", now);
+        let _home = connect(&mut browser, 2, 2, "home", now);
+        browser.call(choose(1, "work"), now);
+        browser.receive(1, &tools, now);
+        let in_work = catalog.descriptor();
+        // An approval open meanwhile, as the one of this very choice, keeps nobody from choosing.
+        browser.chat(ChatNews {
+            title: None,
+            awaits_approval: true,
+        });
+        assert!(browser.call(choose(2, "home"), now).is_none());
+        assert_ne!(catalog.descriptor().revision, in_work.revision);
+        browser.receive(2, &tools, now);
+        assert_eq!(catalog.descriptor().tools, in_work.tools);
+        assert_ne!(catalog.descriptor().revision, in_work.revision);
+    }
+
+    #[test]
+    fn a_choice_names_the_browser_as_the_user_knows_it() {
+        let (mut browser, _, mut queued) = connected();
         let now = Instant::now();
         let mut home = connect(&mut browser, 2, 2, "home", now);
-        let waits = |awaits_approval| ChatNews {
-            title: None,
-            awaits_approval,
-        };
-        browser.chat(waits(true));
-        let refused = browser.call(choose(1, "home"), now).unwrap().1;
-        assert_eq!(refused.unwrap_err().data, Some(json!({"code": "busy"})));
-        assert!(browser.holds(1));
+        sent(&mut queued);
+        let mut misnamed = choose(1, "home");
+        misnamed.args["label"] = json!("mini · Chrome · work");
+        let error = browser.call(misnamed, now).unwrap().1.unwrap_err();
+        assert_eq!(error.data, Some(json!({"code": "label_mismatch"})));
+        assert!(
+            error.message.contains("mini · Chrome · home"),
+            "{}",
+            error.message
+        );
+        for label in [Value::Null, json!(7)] {
+            let mut malformed = choose(2, "home");
+            malformed.args["label"] = label;
+            let error = browser.call(malformed, now).unwrap().1.unwrap_err();
+            assert_eq!(error.code, INVALID_PARAMS);
+        }
+        // Nothing was done: the session stays where it is.
+        assert!(browser.is_connected() && browser.holds(1));
         assert!(sent(&mut home).is_empty());
-
-        browser.chat(waits(false));
-        assert!(browser.call(choose(2, "home"), now).is_none());
-        assert_eq!(sent(&mut home), [open()]);
     }
 
     #[test]
