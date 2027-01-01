@@ -650,17 +650,22 @@ reports the connection, the directory of the local sockets, the native messaging
 | `lost` | the browser in use went away | `browser`, the other `browsers`, and a `hint`; after 15 seconds `long_wait: true`; `other_computers` as above when it was on another computer |
 | `refused` | a host or the Tick refused the other side | `error`; `browser`, `browsers` and a `hint` when the user has to choose again |
 
-**Reads and notifications.** The card and `tick/read` reflect every session snapshot the Tick processes.
-The Tick forwards connection updates (including a long wait) and, within the same connected browser, changes
-to `last_event`, changes to or removal of an existing pending item, and new approvals from older extensions.
-Changes only to tabs, titles, URLs, the session label or color, or the addition of a `user_step` stay quiet.
-The extension supplies `last_event` and the pending list. Neither identifies who cleared a step.
+**Reads and notifications.** The card and `tick/read` reflect every session snapshot the Tick processes. When the
+Tick publishes its state it compares it with the one it published last. It sends a `tick/update` for a change of
+`connection`, and for every change while that is not `connected` (including a long wait). While connected, it sends one
+for a change of:
 
-The SDK may merge snapshots before writing. The Tick compares consecutive outgoing snapshots, including
-quiet ones, and forwards the complete `tick/update` when needed. A read can therefore report a sequence
-between notifications. A subscription can already hold an older snapshot when a call returns. The Agent
-ends its previous wait before making calls, subscribes anew after the last call when waiting, and reads
-once after subscribing to cover the gap.
+- `browser`, `different_accounts`, `extension_outdated` or `last_event`, also when one of them goes away;
+- `pending`, when an existing item changes or goes, or an older extension adds an approval.
+
+Every other change is quiet: of tabs, titles, URLs, the session label or color, and the addition of a `user_step`. It
+replaces the state `tick/read` answers with and sends nothing. It takes no `seq`, so a read can report a newer state
+under the `seq` of the last update, and the next update is no gap. When an update still waits to be written, the host
+gets that one update, with the newest state.
+
+The extension supplies `last_event` and the pending list. Neither identifies who cleared a step. A subscription can
+already hold an older snapshot when a call returns. The Agent ends its previous wait before making calls, subscribes
+anew after the last call when waiting, and reads once after subscribing to cover the time in between.
 
 **An outdated extension.** `tick-browser` holds one constant, the extension version it expects (`EXTENSION_VERSION` in
 `src/lib.rs`). When the connected extension's version is older, its parts compared as numbers, the card says so and the

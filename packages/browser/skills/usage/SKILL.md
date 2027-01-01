@@ -17,7 +17,7 @@ Read the state once with `TickRead` and go by its `connection`. The card and `Ti
 
 ## Waiting for an update
 
-Subscribe only when ending a turn to wait for the browser or the user. A connection change, a change to an existing step or a new `last_event` can wake you. Opening or navigating a tab, changing the group name or color, and adding a step alone do not.
+Subscribe only when ending a turn to wait for the browser or the user. A connection change, a change to an existing step, a new `last_event` or a change of `different_accounts` or `extension_outdated` can wake you. Opening or navigating a tab, changing the group name or color, and adding a step alone do not.
 
 1. Before working in the browser, cancel your previous wait with `TickManage` (`action: "unsubscribe"`, `subscription` from the earlier answer). An update collected during a turn can predate your last call.
 2. After your last call, including `leave_to_user`, start a fresh wait with `TickManage` (`action: "subscribe"`, its `tick_instance_id`, `frequency: "high"`). Keep the returned `subscription`. If already waiting without making calls, keep that subscription. For `ready: false`, check the returned link before relying on updates.
@@ -80,7 +80,7 @@ Then use `TickCall`. An action's receipt is its check, and it says what changed:
 
 A step that is the user's own is marked with the extension's `leave_to_user`. It stays in `pending`, and on the page, until your next call that works in that tab or the tab closes. If you need to wait, subscribe after that call to `leave_to_user` as described above.
 
-When the user stops work (`stopped`), stop and ask how to go on, even with `not_run`. Otherwise `not_run` means the call did nothing and you may repeat it if still needed. For other errors check the `code`.
+When the user stops work (`stopped`), stop and ask how to go on, even with `not_run`. When the error says that Resume is needed, tell the user what it says, and do not try again before they say they pressed it. Otherwise `not_run` means the call did nothing and you may repeat it if still needed. For other errors check the `code`.
 
 - `outcome_unknown` means the call may have taken effect, even without approval. Check the relevant page, `tabs`, `pending` or destination file before deciding what to do.
 - After `use_browser` fails, check whether the choice was saved and read the current `connection` and `browser`. The session may still open after a timeout. A disconnection or timeout alone tells you nothing about what changed.

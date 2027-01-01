@@ -474,7 +474,7 @@ fn a_call_opens_a_tab_quietly_but_the_users_step_tab_close_and_disconnect_reach_
     extension.receive_welcome();
     let (mut child, _tty, frames, screen) = hosted_browser(home.path(), &sockets, session, "ticks");
     assert_eq!(extension.receive()["session"], session);
-    update_where(&frames, "connected");
+    let connected = update_where(&frames, "connected");
     let revision = describe(&mut child, &frames, 1)["revision"].clone();
     request(
         &mut child,
@@ -529,6 +529,11 @@ fn a_call_opens_a_tab_quietly_but_the_users_step_tab_close_and_disconnect_reach_
     state["last_event"] = json!("The user acted in tab 4");
     extension.send(&json!({"type":"update","session":session,"state":state}));
     let acted = update_where(&frames, "connected");
+    assert_eq!(
+        acted["params"]["seq"].as_u64(),
+        connected["params"]["seq"].as_u64().map(|seq| seq + 1),
+        "the quiet changes before it leave no gap"
+    );
     assert_eq!(acted["params"]["data"]["pending"], state["pending"]);
     assert_eq!(acted["params"]["data"]["last_event"], state["last_event"]);
 
