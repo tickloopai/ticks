@@ -13,22 +13,28 @@ Open it through the `tickloop` Skill's flow: `TickManage` with `action: "open"` 
 
 A browser on this computer needs no login. One on another computer needs Tickloop signed in here with `/login`, and the extension there signed in to the same account. Opening the Tick registers the native messaging host for the browsers the user has, and the Tick connects by itself once one runs with the extension installed, usually within seconds.
 
-Right after opening it, subscribe to the Tick with `TickManage` (`action: "subscribe"`, its `tick_instance_id`, `frequency: "high"`) unless this Chat already does, whether or not a browser is connected yet, and keep the subscription while you work in the browser: the connection and what the user does in the browser reach you through it.
+Read the state once with `TickRead` and go by its `connection`. The card and `TickRead` show the current tabs even when no update is sent.
 
-Then read the state once with `TickRead`, and go by its `connection`.
+## Waiting for an update
+
+Subscribe only when ending a turn to wait for the browser or the user. A connection change, a change to an existing step or a new `last_event` can wake you. Opening or navigating a tab, changing the group name or color, and adding a step alone do not.
+
+1. Before working in the browser, cancel your previous wait with `TickManage` (`action: "unsubscribe"`, `subscription` from the earlier answer). An update collected during a turn can predate your last call.
+2. After your last call, including `leave_to_user`, start a fresh wait with `TickManage` (`action: "subscribe"`, its `tick_instance_id`, `frequency: "high"`). Keep the returned `subscription`. If already waiting without making calls, keep that subscription. For `ready: false`, check the returned link before relying on updates.
+3. Once subscribed, use `TickRead` once to catch anything that happened before the watch started. If still waiting, end the turn. On a `TickUpdate`, check the current state with `TickRead` before acting. An empty `pending` alone does not prove the user finished a step.
 
 ## What the state says
 
 | `connection` | What to do |
 | --- | --- |
 | `connected` | Work: see "Calling the tools" |
-| `connecting` | Nothing: a `TickUpdate` shows what follows |
+| `connecting` | Subscribe as above and wait for the next connection state |
 | `waiting` | No browser is connected: see "Waiting for the browser" |
 | `choose` | The user must confirm a browser: see "Choosing a browser" |
 | `lost` | The browser in use went away: see "When the browser goes away" |
 | `refused` | Tell the user the `error`, which says what to do. With a `hint`, the user also has to choose again: see "When the browser goes away" |
 
-Once connected, the state has the `browser` in use, the `tabs` in the Agent's group (`active` marks the one it works in), the steps left to the user (`pending`) and the `last_event` the user or the page caused. Its `label` and `group_color` are how the browser shows this session on its tab group: call it by that `label` when you tell the user about its tabs, so they find it.
+Once connected, the state has the `browser` in use, the `tabs` in the Agent's group (`active` marks the one it works in), the steps left to the user (`pending`) and the latest change the extension attributes to the user (`last_event`). Its `label` and `group_color` are how the browser shows this session on its tab group: call it by that `label` when you tell the user about its tabs, so they find it.
 
 `different_accounts` says that the extension and Tickloop are signed in to different accounts. Everything works; tell the user once in this Chat, naming both accounts as it does, and go on.
 
@@ -72,7 +78,7 @@ Use `TickDescribe` once after the browser connected, and work from that answer. 
 
 Then use `TickCall`. An action's receipt is its check, and it says what changed: read the page or the state again only when you need something the receipt does not say. Tickloop asks for approval in this Chat. Older extensions may also ask in the browser. For `waiting_for_approval`, tell the user what needs approval and pass along the link in the error if present. Wait for their decision.
 
-A step that is the user's own is marked with the extension's `leave_to_user`. It stays in `pending`, and on the page, until your next call in that tab.
+A step that is the user's own is marked with the extension's `leave_to_user`. It stays in `pending`, and on the page, until your next call that works in that tab or the tab closes. If you need to wait, subscribe after that call to `leave_to_user` as described above.
 
 When the user stops work (`stopped`), stop and ask how to go on, even with `not_run`. Otherwise `not_run` means the call did nothing and you may repeat it if still needed. For other errors check the `code`.
 

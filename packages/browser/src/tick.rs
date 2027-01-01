@@ -18,7 +18,7 @@ use crossterm::{
 };
 use futures_util::{Stream, StreamExt};
 use ratatui::{Terminal, backend::Backend, layout::Size};
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 use tick_market::{
     config::Settings,
@@ -31,7 +31,7 @@ use tick_provider::error::{Error, Result};
 use tick_relay::frame;
 use tick_sdk::stream::{InboundFrame, RpcError, TickStream, ToolRequest};
 use tokio::{
-    io::AsyncWriteExt,
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::{
         UnixStream,
         unix::{OwnedReadHalf, OwnedWriteHalf},
@@ -191,12 +191,14 @@ pub enum Connection {
 }
 
 impl Connection {
+    const CONNECTED: &'static str = "connected";
+
     fn name(&self) -> &'static str {
         match self {
             Self::Waiting => "waiting",
             Self::Connecting => "connecting",
             Self::Choose => "choose",
-            Self::Connected { .. } => "connected",
+            Self::Connected { .. } => Self::CONNECTED,
             Self::Lost => "lost",
             Self::Refused { .. } => "refused",
         }
@@ -2147,11 +2149,84 @@ pub fn status_report(setup: &Setup) -> Value {
     })
 }
 
+#[derive(Deserialize)]
+struct WakeState {
+    connection: String,
+    browser: Option<Value>,
+    last_event: Option<String>,
+    #[serde(default)]
+    pending: Vec<relay::Pending>,
+}
+
+impl WakeState {
+    fn can_skip(&self, previous: &Self) -> bool {
+        self.connection == Connection::CONNECTED
+            && self.connection == previous.connection
+            && self.browser == previous.browser
+            && self.last_event == previous.last_event
+            // Adding a user step is the Agent's own call. Older extensions can also add approvals.
+            && previous.pending.iter().all(|step| self.pending.contains(step))
+            && self.pending.iter().all(|step| step.kind == "user_step" || previous.pending.contains(step))
+    }
+}
+
+// The SDK answers reads from its latest publication. Filter only the notifications leaving
+// its single update slot, after coalescing, so a quiet tab change cannot swallow a user event.
+async fn write_to_host(output: tokio::io::DuplexStream) -> std::io::Result<()> {
+    #[derive(Deserialize)]
+    struct Frame {
+        // Only tick/update has params. Skip response bodies, including screenshots.
+        params: Option<Update>,
+    }
+
+    #[derive(Deserialize)]
+    struct Update {
+        data: WakeState,
+    }
+
+    let mut reader = BufReader::new(output);
+    let mut host = tokio::io::stdout();
+    let mut line = Vec::new();
+    let mut previous = None;
+    loop {
+        line.clear();
+        if reader.read_until(b'\n', &mut line).await? == 0 {
+            return Ok(());
+        }
+        if let Some(update) = serde_json::from_slice::<Frame>(&line)?.params {
+            let is_quiet = previous
+                .as_ref()
+                .is_some_and(|before| update.data.can_skip(before));
+            previous = Some(update.data);
+            if is_quiet {
+                continue;
+            }
+        }
+        host.write_all(&line).await?;
+        host.flush().await?;
+    }
+}
+
 /// Runs the Browser Tick for its session, connecting to the sockets in `socket_directory`: in the
 /// terminal its host gave it when hosted, or in this terminal.
 pub async fn run(settings: &Settings, size: Option<Size>, socket_directory: PathBuf) -> Result<()> {
     let catalog = Catalog::default();
-    let mut updates = TickStream::from_process(catalog.clone())?;
+    let (mut updates, output) = if runtime::in_instance() {
+        let instance =
+            std::env::var(tick_protocol::INSTANCE_ID_ENV).map_err(std::io::Error::other)?;
+        if !tick_protocol::is_launched_instance_id(&instance) {
+            return Err(Error::usage(
+                "TICKLOOP_INSTANCE_ID needs a complete hosted: instance identity",
+            ));
+        }
+        let (reader, writer) = tokio::io::duplex(tick_protocol::MAX_UPDATE_BYTES);
+        (
+            TickStream::duplex(catalog.clone(), tokio::io::stdin(), writer),
+            Some(tokio::spawn(write_to_host(reader))),
+        )
+    } else {
+        (TickStream::from_process(catalog.clone())?, None)
+    };
     let registration = match (std::env::home_dir(), registration::current_executable()) {
         (Some(home), Ok(executable)) => Ok(registration::register(&home, &executable)),
         (None, _) => Err("this user has no home directory".to_owned()),
@@ -2192,6 +2267,9 @@ pub async fn run(settings: &Settings, size: Option<Size>, socket_directory: Path
         .await
     };
     updates.close().await;
+    if let Some(output) = output {
+        output.await.map_err(std::io::Error::other)??;
+    }
     result
 }
 
