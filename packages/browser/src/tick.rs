@@ -210,6 +210,8 @@ pub enum Notice {
     TabGone,
     /// The browser did not answer, as an extension that cannot show a tab does not.
     TabNotShown,
+    /// The browser was asked to stop.
+    StopSent,
 }
 
 /// How the session goes on after the browser in use went.
@@ -1772,16 +1774,15 @@ impl Browser {
             .collect()
     }
 
-    /// Asks the extension to stop what it is doing for this session; false when none is connected.
-    pub fn stop(&mut self) -> bool {
-        let sent = self.send(&ToHost::Stop);
-        if sent {
+    /// Asks the extension at `now` to stop what it is doing for this session, when one is connected.
+    pub fn stop(&mut self, now: Instant) {
+        if self.send(&ToHost::Stop) {
             for call in self.calls.values_mut() {
                 call.stop = Some(Stop::User);
             }
             self.work.clear();
+            self.notice = Some((Notice::StopSent, now + NOTICE_TIME));
         }
-        sent
     }
 
     /// The user asked at `now` to see `tab` in the browser. The tab the Agent works in stays the
@@ -2341,9 +2342,6 @@ async fn run_live<
             }
         }
         connections.keep(|generation| browser.holds(generation));
-        if !browser.is_connected() {
-            view.stopped = false;
-        }
         publish(updates, &browser)?;
     }
     if dirty {
@@ -2471,7 +2469,7 @@ fn press(
     match key.code {
         KeyCode::Char('?') => view.help = !view.help,
         KeyCode::Backspace if view.help => view.help = false,
-        KeyCode::Char('s') if !view.help => view.stopped = browser.stop(),
+        KeyCode::Char('s') if !view.help => browser.stop(now),
         KeyCode::Char(digit @ '1'..='9') => {
             if let Some(tab) = view.nth_tab(digit as usize - '1' as usize) {
                 browser.show_tab(tab, now);
@@ -3699,10 +3697,17 @@ mod tests {
         assert_eq!(data["pending"][0]["kind"], "user_step");
         assert_eq!(data["pending"][0]["tab_id"], 5);
         assert_eq!(data["last_event"], "The user opened the cart");
-        assert!(browser.stop());
+        let now = Instant::now();
+        browser.stop(now);
         assert_eq!(sent(&mut queued), [json!({"type": "stop"})]);
-        browser.unlink(1, Instant::now());
-        assert!(!browser.stop());
+        // It is said for a moment, also while the session goes on.
+        assert_eq!(browser.notice(now), Some(Notice::StopSent));
+        assert_eq!(browser.next_redraw(now), Some(now + NOTICE_TIME));
+        assert!(browser.is_connected());
+        assert_eq!(browser.notice(now + NOTICE_TIME), None);
+        browser.unlink(1, now);
+        browser.stop(now + NOTICE_TIME);
+        assert_eq!(browser.notice(now + NOTICE_TIME), None);
     }
 
     #[test]
@@ -3767,9 +3772,10 @@ mod tests {
         let later = now + Duration::from_secs(30);
         assert_eq!(browser.mark(9, later), None);
         assert_eq!(browser.mark(4, later), Some(Mark::Soft));
-        assert!(browser.stop());
+        browser.stop(later);
         assert_eq!(browser.mark(4, later), None);
-        assert_eq!(browser.next_redraw(later), None);
+        // Nothing is left to draw but the end of the notice.
+        assert_eq!(browser.next_redraw(later), Some(later + NOTICE_TIME));
     }
 
     #[test]
@@ -3868,7 +3874,6 @@ mod tests {
         let mut view = View {
             help: false,
             focused: false,
-            stopped: false,
             told_rows: None,
             tab_rows: vec![(1, 4), (2, 7)],
         };
@@ -3878,7 +3883,7 @@ mod tests {
             press(&mut view, &mut browser, &key(KeyCode::Char('s')), now),
             None
         );
-        assert!(view.stopped);
+        assert_eq!(browser.notice(now), Some(Notice::StopSent));
         assert_eq!(sent(&mut queued), [json!({"type": "stop"})]);
         // A digit shows the tab listed at that place, and one past the list does nothing.
         for digit in ['2', '3'] {
@@ -4168,7 +4173,7 @@ mod tests {
             [("work".to_owned(), false), ("desk".to_owned(), true)]
         );
         assert!(!browser.is_remote());
-        assert!(browser.stop());
+        browser.stop(now);
         assert_eq!(sent(&mut queued), [json!({"type": "stop"})]);
         browser.unlink(1, now);
         browser.expire(later);
@@ -4204,7 +4209,7 @@ mod tests {
             let mut local = connect(&mut browser, 1, 2, "work", now);
             assert_eq!(ids(&browser), [("work".to_owned(), true)]);
             assert!(browser.is_remote() && sent(&mut local).is_empty());
-            assert!(browser.stop());
+            browser.stop(now);
             assert_eq!(sent(&mut afar), [json!({"type": "stop"})]);
             browser.unlink(1, now);
             browser.receive(LIST, &list(&[]), now);
@@ -4891,7 +4896,7 @@ mod tests {
         };
 
         let (mut browser, mut queued) = started();
-        assert!(browser.stop());
+        browser.stop(now);
         assert_eq!(sent(&mut queued), [json!({"type": "stop"})]);
         let answers = browser.receive(1, &failed("stopped", true), now);
         let error = answers[0].1.clone().unwrap_err();
@@ -4904,7 +4909,7 @@ mod tests {
         assert!(!error.message.contains("again"));
 
         let (mut browser, _queued) = started();
-        assert!(browser.stop());
+        browser.stop(now);
         let answers = browser.receive(1, &failed("outcome_unknown", false), now);
         let message = &answers[0].1.as_ref().unwrap_err().message;
         assert!(message.contains("Over.") && message.contains("ask the user how to go on"));

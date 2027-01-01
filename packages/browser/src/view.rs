@@ -44,8 +44,6 @@ pub struct View {
     pub help: bool,
     /// Whether the user is in the card, where its keys are worth showing.
     pub focused: bool,
-    /// Whether the user asked the extension to stop while it stays connected.
-    pub stopped: bool,
     /// The rows the host was last told the content needs.
     pub told_rows: Option<u16>,
     /// The tabs the card lists, from the top: each one's row of the terminal and its id.
@@ -72,7 +70,6 @@ impl Default for View {
         Self {
             help: false,
             focused: !runtime::in_instance() || tick_market::terminal::has_focus(),
-            stopped: false,
             told_rows: None,
             tab_rows: Vec::new(),
         }
@@ -253,18 +250,18 @@ fn draw(
         }
         keys.join("  ")
     };
-    let lead = match (browser.notice(now), view.stopped, zh) {
-        (Some(Notice::TabGone), _, true) => "这个标签页已关闭",
-        (Some(Notice::TabGone), _, false) => "That tab is closed",
-        (Some(Notice::TabNotShown), _, true) => "浏览器没有显示它",
-        (Some(Notice::TabNotShown), _, false) => "The browser did not show it",
-        (None, true, true) => "已请求停止",
-        (None, true, false) => "Stop sent",
+    let lead = match (browser.notice(now), zh) {
+        (Some(Notice::TabGone), true) => "这个标签页已关闭",
+        (Some(Notice::TabGone), false) => "That tab is closed",
+        (Some(Notice::TabNotShown), true) => "浏览器没有显示它",
+        (Some(Notice::TabNotShown), false) => "The browser did not show it",
+        (Some(Notice::StopSent), true) => "已请求停止",
+        (Some(Notice::StopSent), false) => "Stop sent",
         // Which one it is matters once there are others, or when it is not in front of the user.
-        (None, false, _) if connected && (browser.is_remote() || browser.browsers().len() > 1) => {
+        (None, _) if connected && (browser.is_remote() || browser.browsers().len() > 1) => {
             browser.label().unwrap_or_default()
         }
-        (None, false, _) => "",
+        (None, _) => "",
     };
     runtime::draw_bottom_edge(
         frame,
@@ -876,7 +873,6 @@ mod tests {
         View {
             help: false,
             focused,
-            stopped: false,
             told_rows: None,
             tab_rows: Vec::new(),
         }
@@ -1305,7 +1301,7 @@ mod tests {
         }
         assert_eq!(listed(&browser, &mut view, 6), [7, 8, 9]);
         // When the work ends, the rows stay but for the current tab, which takes one.
-        browser.stop();
+        browser.stop(Instant::now());
         assert_eq!(listed(&browser, &mut view, 6), [7, 8, 5]);
 
         // One that is in view already changes nothing.
@@ -1476,6 +1472,21 @@ mod tests {
             60,
             &["┌ ● Connected ", " studio · Chrome · Work "],
         );
+        // A stop is said in place of the name only for a moment.
+        browser.stop(now);
+        let at = |browser: &Browser, now: Instant| {
+            let mut terminal = Terminal::new(TestBackend::new(60, 8)).unwrap();
+            terminal
+                .draw(|frame| {
+                    draw(frame, browser, &view(true), &settings(true), now);
+                })
+                .unwrap();
+            terminal.backend().to_string()
+        };
+        assert!(at(&browser, now).contains("Stop sent"));
+        let later = at(&browser, now + std::time::Duration::from_secs(60));
+        assert!(later.contains("studio · Chrome · Work"), "{later}");
+        assert!(!later.contains("Stop sent"), "{later}");
         // The list still has it for a moment, and it is not one of the others.
         browser.unlink(DESK, now);
         let lost = screen(&browser, 40, 8, true);
