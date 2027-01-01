@@ -75,8 +75,8 @@ A step that is the user's own is marked with the extension's `leave_to_user`. It
 
 When the user stops work (`stopped`), stop and ask how to go on, even with `not_run`. Otherwise `not_run` means the call did nothing and you may repeat it if still needed. For other errors check the `code`.
 
-- `outcome_unknown`: the browser went away or did not answer after an action was sent. Read the page to see what happened before you decide anything.
-- `disconnected`, `timed_out`: nothing was changed. Call again once the browser is connected.
+- `outcome_unknown` means the call may have taken effect, even without approval. Check the relevant page, `tabs`, `pending` or destination file before deciding what to do.
+- After `use_browser` fails, check whether the choice was saved and read the current `connection` and `browser`. The session may still open after a timeout. A disconnection or timeout alone tells you nothing about what changed.
 
 ## Giving the user a screenshot
 

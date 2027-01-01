@@ -549,7 +549,7 @@ the browser's host: what "Tick ↔ native host" says of the messages and their o
 - `deadline_ms` is not passed on, as the two computers need not agree on the time; `timeout_ms` is.
 - A call that reaches the Daemon after the browser left is answered with `code: "not_linked"` and `not_run: true`. One
   that was under way when the connection to the browser was lost is answered with `code: "outcome_unknown"`; the Tick
-  then says the same as when a native host goes away under a call.
+  passes on the reason the Daemon gave.
 - The connection ends when the browser leaves the list. The Tick connects again once the list has it again.
 
 Neither the Daemon nor the Tick sends a call again.
@@ -644,10 +644,10 @@ reports the connection, the directory of the local sockets, the native messaging
 state has `extension_outdated`, a text that names both versions and how to update. The tools it has go on working. An equal
 or a newer version is never called outdated, nor is one that is not a version.
 
-A call in flight when the host goes away, or that gets no `result` within 55 seconds, fails with Tick error -32000. For
-a tool declared `mutates: true` the error says its outcome is unknown and is not to be repeated before the page has been
-read again (`data.code` is `outcome_unknown`); a query fails with `data.code` `disconnected` or `timed_out`. Nothing is
-resent.
+A call in flight when the host goes away, or that gets no `result` within 55 seconds, fails with Tick error -32000. Its
+`data.code` is `outcome_unknown` regardless of approval requirements. Check the page, tabs, pending steps or
+destination file before deciding what to do. Nothing is resent. A failed `use_browser` says whether the choice
+was saved. Check the current connection before choosing again, since the session may still open after a timeout.
 
 A user with a browser on this computer who does not ask for one elsewhere hears nothing of the browsers on other
 computers, signed in or not.

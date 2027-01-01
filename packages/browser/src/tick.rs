@@ -220,7 +220,6 @@ struct InFlight {
     /// The tab it works in, when it names one or the Agent had a current one.
     tab: Option<i64>,
     tool: String,
-    mutates: bool,
     deadline: Instant,
     /// The files on their way with it, when the browser is on another computer.
     carried: Carried,
@@ -302,6 +301,24 @@ struct Choosing {
     deadline: Instant,
     /// Why the choice could not be written down.
     unwritten: Option<String>,
+}
+
+impl Choosing {
+    fn failed(self, reason: String, code: &str) -> Answer {
+        let saved = match self.unwritten {
+            Some(error) => {
+                format!("The choice applies to this Tick only. Saving it failed: {error}.")
+            }
+            None => "The choice was saved.".to_owned(),
+        };
+        let message = format!(
+            "{reason}. {saved} Check connection and browser in the Tick state before choosing again."
+        );
+        (
+            self.request,
+            Err(RpcError::new(TOOL_FAILED, message).with_data(json!({"code": code}))),
+        )
+    }
 }
 
 /// A `browsers` call, answered once the browsers on other computers are known or at `deadline`.
@@ -1028,15 +1045,12 @@ impl Browser {
         self.showing = None;
         let chosen = self.choosing.take().map(|choosing| {
             let message = format!("the browser {how} before the session was open in it");
-            (
-                choosing.request,
-                Err(RpcError::new(TOOL_FAILED, message).with_data(json!({"code": code}))),
-            )
+            choosing.failed(message, code)
         });
         let calls: Vec<_> = self.calls.drain().map(|(_, call)| call).collect();
         calls
             .into_iter()
-            .map(|call| unanswered(call, how, code))
+            .map(|call| unanswered(call, how))
             .chain(chosen)
             .collect()
     }
@@ -1215,17 +1229,15 @@ impl Browser {
             code: None,
             not_run: false,
         });
+        if !error.not_run && error.code.as_deref() == Some(OUTCOME_UNKNOWN) {
+            return Some(unknown(call, error.message));
+        }
         if call.stop == Some(Stop::Timeout)
             || (call.stop.is_none()
                 && !call.carried.is_empty()
                 && error.code.as_deref() == Some(code::EXPIRED))
         {
             return Some(too_slow(call, error.not_run));
-        }
-        // The Daemon answers for a browser that went under the call, as the Tick does for one of
-        // this computer.
-        if self.is_remote() && !error.not_run && error.code.as_deref() == Some(OUTCOME_UNKNOWN) {
-            return Some(unanswered(call, "went away", "disconnected"));
         }
         let has_user_stop = call.stop == Some(Stop::User) || error.code.as_deref() == Some(STOPPED);
         let mut message = error.message;
@@ -1531,7 +1543,6 @@ impl Browser {
                 request: request.id,
                 tab,
                 tool: tool.name,
-                mutates: tool.mutates,
                 deadline: now + CALL_TIMEOUT,
                 carried,
                 stop: None,
@@ -1612,14 +1623,9 @@ impl Browser {
             .choosing
             .take_if(|choosing| has_timed_out || choosing.deadline <= now)
             .map(|choosing| {
-                let message = format!(
-                    "the browser did not open the session within {} seconds; the Tick goes on trying",
-                    OPEN_TIMEOUT.as_secs()
-                );
-                (
-                    choosing.request,
-                    Err(RpcError::new(TOOL_FAILED, message)
-                        .with_data(json!({"code": "timed_out"}))),
+                choosing.failed(
+                    "The session did not open in time. It may still open later".into(),
+                    "timed_out",
                 )
             });
         for way in silent {
@@ -1665,8 +1671,8 @@ impl Browser {
         calls
             .into_iter()
             .map(|call| {
-                if call.carried.is_empty() {
-                    unanswered(call, &how, "timed_out")
+                if call.carried.is_empty() || call.stop == Some(Stop::User) {
+                    unanswered(call, &how)
                 } else {
                     too_slow(call, false)
                 }
@@ -1812,10 +1818,7 @@ impl Browser {
         }
         let chosen = self.choosing.take().map(|choosing| {
             let error = format!("the session was not opened in this browser: {message}");
-            (
-                choosing.request,
-                Err(RpcError::new(TOOL_FAILED, error).with_data(json!({"code": "refused"}))),
-            )
+            choosing.failed(error, "refused")
         });
         let mut answers = self.end_session("was refused", "disconnected");
         answers.extend(chosen);
@@ -1953,29 +1956,21 @@ fn text_argument<'a>(
     }
 }
 
-/// The answer to a relayed call the extension never answered: one that may have changed the browser
-/// has an unknown outcome and must not be repeated blindly.
-fn unanswered(call: InFlight, how: &str, code: &str) -> Answer {
-    let (message, code) = if call.mutates {
-        (
-            format!(
-                "the browser extension {how} after {} was sent; whether it took effect is unknown. Read the page before deciding whether to try again, and do not repeat it blindly",
-                call.tool
-            ),
-            OUTCOME_UNKNOWN,
-        )
+fn unanswered(call: InFlight, how: &str) -> Answer {
+    let reason = format!("The browser extension {how} after {} was sent.", call.tool);
+    unknown(call, reason)
+}
+
+fn unknown(call: InFlight, reason: String) -> Answer {
+    let next = if call.stop == Some(Stop::User) {
+        "Stop and ask the user how to go on."
     } else {
-        (
-            format!(
-                "the browser extension {how} before answering {}; call it again once the browser is connected",
-                call.tool
-            ),
-            code,
-        )
+        "Check the page, tabs, pending steps or destination file as appropriate and do not repeat it blindly."
     };
+    let message = format!("{reason} Whether it took effect is unknown. {next}");
     (
         call.request,
-        Err(RpcError::new(TOOL_FAILED, message).with_data(json!({"code": code}))),
+        Err(RpcError::new(TOOL_FAILED, message).with_data(json!({"code": OUTCOME_UNKNOWN}))),
     )
 }
 
@@ -3031,6 +3026,8 @@ mod tests {
     fn a_choice_whose_session_does_not_open_is_answered_with_the_reason() {
         let now = Instant::now();
         let (mut browser, _) = browser();
+        let root = tempfile::tempdir().unwrap();
+        browser.last = LastBrowser::load(Some(root.path()));
         let _queued = connect(&mut browser, 1, 1, "work", now);
         assert!(browser.call(choose(1, "work"), now).is_none());
         assert!(
@@ -3044,6 +3041,12 @@ mod tests {
             Some(json!({"code": "timed_out"}))
         );
         assert!(!browser.has_calls());
+        assert_eq!(
+            LastBrowser::load(Some(root.path())).browser().unwrap().id,
+            "work"
+        );
+        let message = &answers[0].1.as_ref().unwrap_err().message;
+        assert!(message.contains("choice was saved") && message.contains("connection"));
 
         assert!(!browser.holds(1));
         let now = now + OPEN_TIMEOUT + remote::FIRST_PAUSE;
@@ -3235,6 +3238,36 @@ mod tests {
     }
 
     #[test]
+    fn missing_receipts_are_unknown_even_for_tools_without_approval() {
+        let (mut browser, _queued) = connected_afar();
+        let now = Instant::now();
+        browser.receive(
+            1,
+            &hello(&[("tabs_close", false), ("leave_to_user", false)]),
+            now,
+        );
+        assert!(browser.call(request(10, "tabs_close"), now).is_none());
+        assert!(browser.call(request(11, "leave_to_user"), now).is_none());
+        let result = encoded(&json!({"type":"result","id":1,"ok":false,
+            "error":{"code":"outcome_unknown","message":"The receipt was lost."}}));
+        let answers = browser.receive(1, &result, now);
+        assert_eq!(code(&answers[0]), "outcome_unknown");
+        let error = answers[0].1.as_ref().unwrap_err();
+        assert!(error.message.contains("The receipt was lost."));
+        assert!(error.message.contains("tabs"));
+        let answers = browser.unlink(1, now);
+        assert_eq!(code(&answers[0]), "outcome_unknown");
+        assert!(
+            answers[0]
+                .1
+                .as_ref()
+                .unwrap_err()
+                .message
+                .contains("pending")
+        );
+    }
+
+    #[test]
     fn a_call_the_extension_does_not_answer_in_time_fails_and_a_change_is_unknown() {
         let (mut browser, _, _queued) = connected();
         let now = Instant::now();
@@ -3251,7 +3284,7 @@ mod tests {
         assert_eq!(answers.len(), 1);
         let error = answers[0].1.clone().unwrap_err();
         assert_eq!(error.code, TOOL_FAILED);
-        assert_eq!(error.data, Some(json!({"code": "timed_out"})));
+        assert_eq!(error.data, Some(json!({"code": "outcome_unknown"})));
         assert!(
             error.message.contains("did not answer within 55 seconds"),
             "{}",
@@ -3263,7 +3296,7 @@ mod tests {
         assert_eq!(answers[0].0, json!(11));
         assert_eq!(error.data, Some(json!({"code": "outcome_unknown"})));
         assert!(
-            error.message.contains("whether it took effect is unknown"),
+            error.message.contains("Whether it took effect is unknown"),
             "{}",
             error.message
         );
@@ -3288,7 +3321,7 @@ mod tests {
             .iter()
             .map(|(_, answer)| answer.clone().unwrap_err().data.unwrap()["code"].clone())
             .collect();
-        assert_eq!(codes, [json!("disconnected"), json!("outcome_unknown")]);
+        assert_eq!(codes, [json!("outcome_unknown"), json!("outcome_unknown")]);
         assert!(sent(&mut queued).is_empty());
         assert_eq!(catalog.descriptor().tools[0].name, STATUS_TOOL);
         // The stale connection's messages no longer count.
@@ -4378,7 +4411,7 @@ mod tests {
             )
         };
         let answers = browser.receive(1, &lost(1), now);
-        assert_eq!(code(&answers[0]), "disconnected");
+        assert_eq!(code(&answers[0]), "outcome_unknown");
         let answers = browser.receive(1, &lost(2), now);
         assert_eq!(code(&answers[0]), "outcome_unknown");
         let message = answers[0].1.clone().unwrap_err().message;
@@ -4510,6 +4543,13 @@ mod tests {
         assert!(error.message.contains("did nothing"));
         assert!(error.message.contains("ask the user how to go on"));
         assert!(!error.message.contains("again"));
+
+        let (mut browser, _queued) = started();
+        assert!(browser.stop());
+        let answers = browser.receive(1, &failed("outcome_unknown", false), now);
+        let message = &answers[0].1.as_ref().unwrap_err().message;
+        assert!(message.contains("Over.") && message.contains("ask the user how to go on"));
+        assert!(!message.contains("went away"));
 
         // The Daemon gave the files up before the call was sent.
         let (mut browser, _queued) = started();
