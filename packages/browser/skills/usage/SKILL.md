@@ -73,11 +73,10 @@ Then use `TickCall`. An action's receipt is its check, and it says what changed:
 
 A step that is the user's own is marked with the extension's `leave_to_user`. It stays in `pending`, and on the page, until your next call in that tab.
 
-An error with `not_run` did nothing: make the call again if it is still needed. Otherwise the error's `code` says what happened:
+When the user stops work (`stopped`), stop and ask how to go on, even with `not_run`. Otherwise `not_run` means the call did nothing and you may repeat it if still needed. For other errors check the `code`.
 
 - `outcome_unknown`: the browser went away or did not answer after an action was sent. Read the page to see what happened before you decide anything.
 - `disconnected`, `timed_out`: nothing was changed. Call again once the browser is connected.
-- `stopped`: the user stopped the browser's actions. Stop, and ask how to go on.
 
 ## Giving the user a screenshot
 

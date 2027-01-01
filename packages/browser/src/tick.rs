@@ -108,6 +108,7 @@ const LONG_LOST_HINT: &str = "The browser this Chat uses went away and did not c
 const CHAT_METHOD: &str = "tick/chat";
 
 /// The code of a call that may have run although its answer never came.
+const STOPPED: &str = "stopped";
 const OUTCOME_UNKNOWN: &str = "outcome_unknown";
 
 /// The answer to one `tick/call`, by its request id.
@@ -223,8 +224,13 @@ struct InFlight {
     deadline: Instant,
     /// The files on their way with it, when the browser is on another computer.
     carried: Carried,
-    /// It was told to stop at its deadline, as its files were too slow.
-    is_stopped: bool,
+    stop: Option<Stop>,
+}
+
+#[derive(PartialEq, Eq)]
+enum Stop {
+    User,
+    Timeout,
 }
 
 /// How the Tick reaches a browser.
@@ -1209,8 +1215,10 @@ impl Browser {
             code: None,
             not_run: false,
         });
-        if call.is_stopped
-            || (!call.carried.is_empty() && error.code.as_deref() == Some(code::EXPIRED))
+        if call.stop == Some(Stop::Timeout)
+            || (call.stop.is_none()
+                && !call.carried.is_empty()
+                && error.code.as_deref() == Some(code::EXPIRED))
         {
             return Some(too_slow(call, error.not_run));
         }
@@ -1219,14 +1227,22 @@ impl Browser {
         if self.is_remote() && !error.not_run && error.code.as_deref() == Some(OUTCOME_UNKNOWN) {
             return Some(unanswered(call, "went away", "disconnected"));
         }
+        let has_user_stop = call.stop == Some(Stop::User) || error.code.as_deref() == Some(STOPPED);
         let mut message = error.message;
         let mut data = Map::new();
         if let Some(code) = error.code {
             data.insert("code".to_owned(), json!(code));
         }
         if error.not_run {
-            message.push_str(" The call did nothing, so it can be made again.");
+            if has_user_stop {
+                message.push_str(" The call did nothing.");
+            } else {
+                message.push_str(" The call did nothing, so it can be made again.");
+            }
             data.insert("not_run".to_owned(), json!(true));
+        }
+        if has_user_stop {
+            message.push_str(" Stop and ask the user how to go on.");
         }
         let failure = RpcError::new(TOOL_FAILED, message);
         let failure = if data.is_empty() {
@@ -1518,7 +1534,7 @@ impl Browser {
                 mutates: tool.mutates,
                 deadline: now + CALL_TIMEOUT,
                 carried,
-                is_stopped: false,
+                stop: None,
             },
         );
         Ok(())
@@ -1626,9 +1642,9 @@ impl Browser {
             && let Some(call) = self.calls.values_mut().next()
             && call.deadline <= now
             && !call.carried.is_empty()
-            && !call.is_stopped
+            && call.stop.is_none()
         {
-            call.is_stopped = true;
+            call.stop = Some(Stop::Timeout);
             call.deadline = now + STOP_TIME;
             self.send(&ToHost::Stop);
         }
@@ -1664,6 +1680,9 @@ impl Browser {
     pub fn stop(&mut self) -> bool {
         let sent = self.send(&ToHost::Stop);
         if sent {
+            for call in self.calls.values_mut() {
+                call.stop = Some(Stop::User);
+            }
             self.work.clear();
         }
         sent
@@ -4478,6 +4497,19 @@ mod tests {
             sent(&mut queued);
             (browser, queued)
         };
+
+        let (mut browser, mut queued) = started();
+        assert!(browser.stop());
+        assert_eq!(sent(&mut queued), [json!({"type": "stop"})]);
+        let answers = browser.receive(1, &failed("stopped", true), now);
+        let error = answers[0].1.clone().unwrap_err();
+        assert_eq!(
+            error.data,
+            Some(json!({"code": "stopped", "not_run": true}))
+        );
+        assert!(error.message.contains("did nothing"));
+        assert!(error.message.contains("ask the user how to go on"));
+        assert!(!error.message.contains("again"));
 
         // The Daemon gave the files up before the call was sent.
         let (mut browser, _queued) = started();
