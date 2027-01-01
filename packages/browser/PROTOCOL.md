@@ -650,6 +650,18 @@ reports the connection, the directory of the local sockets, the native messaging
 | `lost` | the browser in use went away | `browser`, the other `browsers`, and a `hint`; after 15 seconds `long_wait: true`; `other_computers` as above when it was on another computer |
 | `refused` | a host or the Tick refused the other side | `error`; `browser`, `browsers` and a `hint` when the user has to choose again |
 
+**Reads and notifications.** The card and `tick/read` reflect every session snapshot the Tick processes.
+The Tick forwards connection updates (including a long wait) and, within the same connected browser, changes
+to `last_event`, changes to or removal of an existing pending item, and new approvals from older extensions.
+Changes only to tabs, titles, URLs, the session label or color, or the addition of a `user_step` stay quiet.
+The extension supplies `last_event` and the pending list. Neither identifies who cleared a step.
+
+The SDK may merge snapshots before writing. The Tick compares consecutive outgoing snapshots, including
+quiet ones, and forwards the complete `tick/update` when needed. A read can therefore report a sequence
+between notifications. A subscription can already hold an older snapshot when a call returns. The Agent
+ends its previous wait before making calls, subscribes anew after the last call when waiting, and reads
+once after subscribing to cover the gap.
+
 **An outdated extension.** `tick-browser` holds one constant, the extension version it expects (`EXTENSION_VERSION` in
 `src/lib.rs`). When the connected extension's version is older, its parts compared as numbers, the card says so and the
 state has `extension_outdated`, a text that names both versions and how to update. The tools it has go on working. An equal

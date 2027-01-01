@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use crate::support::{Extension, UTF8_LOCALE};
 
 const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
+const READ_INTERVAL: Duration = Duration::from_millis(10);
 /// The size of the card's terminal.
 const ROWS: u16 = 6;
 const COLUMNS: u16 = 30;
@@ -124,6 +125,29 @@ pub fn request(child: &mut Child, id: u64, method: &str, params: Value) {
         json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
     )
     .unwrap();
+}
+
+// A read that sees the new state is also a barrier: the SDK writes any update for it first.
+fn read_quietly(
+    child: &mut Child,
+    frames: &mpsc::Receiver<Value>,
+    id: u64,
+    ready: impl Fn(&Value) -> bool,
+) -> Value {
+    let deadline = Instant::now() + FRAME_TIMEOUT;
+    loop {
+        request(child, id, "tick/read", json!({}));
+        let frame = frames
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap();
+        assert_eq!(frame["id"], id, "unexpected notification: {frame}");
+        let data = &frame["result"]["data"];
+        if ready(data) {
+            return data.clone();
+        }
+        assert!(Instant::now() < deadline, "last state: {data}");
+        std::thread::sleep(READ_INTERVAL);
+    }
 }
 
 pub fn describe(child: &mut Child, frames: &mpsc::Receiver<Value>, id: u64) -> Value {
@@ -301,10 +325,11 @@ fn a_hosted_browser_waits_for_the_browser_then_relays_through_the_native_host_an
     extension.send(&json!({"type": "update", "session": session, "state": {
         "tabs": [{"id": 4, "title": "Example Domain", "url": "https://example.com/", "active": true}]
     }}));
-    let connected = frame_where(&frames, |frame| {
-        frame["method"] == "tick/update"
-            && frame["params"]["data"]["tabs"][0]["title"] == "Example Domain"
+    let connected = update_where(&frames, "connected");
+    let current = read_quietly(&mut child, &frames, 8, |data| {
+        data["tabs"][0]["title"] == "Example Domain"
     });
+    assert_eq!(current["tabs"][0]["id"], 4);
     assert_eq!(connected["params"]["data"]["connection"], "connected");
     assert_eq!(connected["params"]["data"]["extension_version"], "0.2.0");
     let served = describe(&mut child, &frames, 3);
@@ -428,6 +453,100 @@ fn a_hosted_browser_waits_for_the_browser_then_relays_through_the_native_host_an
 }
 
 #[test]
+fn a_call_opens_a_tab_quietly_but_the_users_step_tab_close_and_disconnect_reach_the_agent() {
+    let home = tempfile::tempdir().unwrap();
+    let sockets = home.path().join("s");
+    let session = "hosted:quiet";
+    let mut extension = Extension::start(home.path(), &sockets);
+    let mut catalog = hello();
+    catalog["browser"] = json!({"id":"work","name":"Work","product":"Chrome"});
+    catalog["catalog"] = json!([
+        {"name":"tabs_manage", "description":"Open a tab.", "mutates":true,
+         "input_schema":{"type":"object","properties":{"action":{"type":"string"}},"required":["action"]}},
+        {"name":"leave_to_user", "description":"Leave a step to the user.", "mutates":false,
+         "input_schema":{"type":"object","properties":{"tab_id":{"type":"integer"},"step":{"type":"string"}},"required":["tab_id","step"]}}
+    ]);
+    extension.send(&catalog);
+    extension.receive_welcome();
+    let (mut child, _tty, frames, screen) = hosted_browser(home.path(), &sockets, session, "ticks");
+    assert_eq!(extension.receive()["session"], session);
+    update_where(&frames, "connected");
+    let revision = describe(&mut child, &frames, 1)["revision"].clone();
+    request(
+        &mut child,
+        2,
+        "tick/call",
+        json!({"tool":"tabs_manage","args":{"action":"create"},"revision":revision}),
+    );
+    let call = extension.receive_where(|message| message["type"] == "call");
+    assert_eq!(call["tool"], "tabs_manage");
+    extension.send(&json!({"type":"result","session":session,"id":call["id"],"ok":true,"result":"Opened tab 4"}));
+    assert_eq!(
+        frame_where(&frames, |frame| frame["id"] == 2)["result"],
+        "Opened tab 4"
+    );
+
+    let mut state =
+        json!({"tabs":[{"id":4,"title":"Shop","url":"https://shop.example/","active":true}]});
+    extension.send(&json!({"type":"update","session":session,"state":state}));
+    wait_for_screen(&screen, "Shop");
+    let data = read_quietly(&mut child, &frames, 3, |data| data["tabs"][0]["id"] == 4);
+    assert_eq!(data["tabs"], state["tabs"]);
+
+    state["tabs"][0]["title"] = json!("Checkout");
+    state["tabs"][0]["url"] = json!("https://shop.example/cart");
+    extension.send(&json!({"type":"update","session":session,"state":state}));
+    let page = read_quietly(&mut child, &frames, 4, |data| {
+        data["tabs"][0]["title"] == "Checkout"
+    });
+    assert_eq!(page["tabs"], state["tabs"]);
+
+    // The call can return before the extension reports the step.
+    request(
+        &mut child,
+        5,
+        "tick/call",
+        json!({"tool":"leave_to_user","args":{"tab_id":4,"step":"Pay"},"revision":revision}),
+    );
+    let leave = extension.receive_where(|message| message["type"] == "call");
+    assert_eq!(leave["tool"], "leave_to_user");
+    extension.send(&json!({"type":"result","session":session,"id":leave["id"],"ok":true,"result":"Left to user"}));
+    assert_eq!(
+        frames.recv_timeout(FRAME_TIMEOUT).unwrap()["result"],
+        "Left to user"
+    );
+    state["pending"] = json!([{"id":"s1","kind":"user_step","summary":"Pay","tab_id":4}]);
+    extension.send(&json!({"type":"update","session":session,"state":state}));
+    let data = read_quietly(&mut child, &frames, 6, |data| {
+        data["pending"][0]["id"] == "s1"
+    });
+    assert_eq!(data["tabs"], state["tabs"]);
+
+    state["last_event"] = json!("The user acted in tab 4");
+    extension.send(&json!({"type":"update","session":session,"state":state}));
+    let acted = update_where(&frames, "connected");
+    assert_eq!(acted["params"]["data"]["pending"], state["pending"]);
+    assert_eq!(acted["params"]["data"]["last_event"], state["last_event"]);
+
+    state["pending"] = json!([]);
+    extension.send(&json!({"type":"update","session":session,"state":state}));
+    let done = update_where(&frames, "connected");
+    assert_eq!(done["params"]["data"]["pending"], json!([]));
+    assert_eq!(done["params"]["data"]["tabs"], state["tabs"]);
+
+    extension.send(&json!({"type":"update","session":session,"state":{"tabs":[],"last_event":"The user closed tab 4"}}));
+    let closed = update_where(&frames, "connected");
+    assert_eq!(
+        closed["params"]["data"]["last_event"],
+        "The user closed tab 4"
+    );
+    assert_eq!(closed["params"]["data"]["tabs"], json!([]));
+    assert!(extension.disconnect().success());
+    update_where(&frames, "lost");
+    stop(&mut child);
+}
+
+#[test]
 fn two_sessions_use_one_browser_at_once() {
     let home = tempfile::tempdir().unwrap();
     let sockets = home.path().join("s");
@@ -459,10 +578,12 @@ fn two_sessions_use_one_browser_at_once() {
             "tabs": [{"id": 1, "title": title, "url": "https://example.com/", "active": true}]
         }}));
     }
-    for (frames, title) in [(&first_frames, "First"), (&second_frames, "Second")] {
-        frame_where(frames, |frame| {
-            frame["method"] == "tick/update" && frame["params"]["data"]["tabs"][0]["title"] == title
-        });
+    for (child, frames, title) in [
+        (&mut first, &first_frames, "First"),
+        (&mut second, &second_frames, "Second"),
+    ] {
+        let data = read_quietly(child, frames, 5, |data| data["tabs"][0]["title"] == title);
+        assert_eq!(data["tabs"][0]["id"], 1);
     }
     for (child, id) in [(&mut first, 2), (&mut second, 3)] {
         request(
@@ -567,11 +688,9 @@ fn the_chats_title_reaches_the_browser_and_the_card_names_the_session_as_the_bro
         "label": "Fix the login redirect",
         "group_color": "green",
     }}));
-    let named = frame_where(&frames, |frame| {
-        frame["method"] == "tick/update" && frame["params"]["data"]["label"].is_string()
-    });
-    assert_eq!(named["params"]["data"]["label"], "Fix the login redirect");
-    assert_eq!(named["params"]["data"]["group_color"], "green");
+    let named = read_quietly(&mut child, &frames, 4, |data| data["label"].is_string());
+    assert_eq!(named["label"], "Fix the login redirect");
+    assert_eq!(named["group_color"], "green");
     wait_for_screen(&screen, "┌ ● Fix the login redirect ─");
     // The dot takes the group's color.
     wait_for(&screen, "a green dot", |written| {
