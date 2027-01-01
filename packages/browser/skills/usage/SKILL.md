@@ -23,6 +23,8 @@ Subscribe only when ending a turn to wait for the browser or the user. A connect
 2. After your last call, including `leave_to_user`, start a fresh wait with `TickManage` (`action: "subscribe"`, its `tick_instance_id`, `frequency: "high"`). Keep the returned `subscription`. If already waiting without making calls, keep that subscription. For `ready: false`, check the returned link before relying on updates.
 3. Once subscribed, use `TickRead` once to catch anything that happened before the watch started. If still waiting, end the turn. On a `TickUpdate`, check the current state with `TickRead` before acting. An empty `pending` alone does not prove the user finished a step.
 
+A tab the user closed is their decision. When a `TickUpdate` comes because of that, do not open its page again or leave the step again: say in a sentence what was not finished, and end the turn.
+
 ## What the state says
 
 | `connection` | What to do |
@@ -42,7 +44,11 @@ Once connected, the state has the `browser` in use, the `tabs` in the Agent's gr
 
 ## Waiting for the browser
 
-When `connection` is `waiting`, do not stop and hand the task back:
+When `connection` is `waiting`, do not stop and hand the task back.
+
+With `just_registered`, there is a browser on another computer, but the extension of one that is open here can take half a minute to connect for the first time. Say in one sentence that you are waiting for the browser, ask nothing, do not offer the install page, and end the turn, subscribed to the Tick. Go by the state of the next `TickUpdate`.
+
+Without it:
 
 1. Tell the user in one sentence that you are waiting for Chrome, Chromium or Edge with the Tickloop extension, and ask whether you should open the extension's install page in case it is not installed yet. Open it only once the user agrees, with `Bash` (`open <url>` on macOS, `xdg-open <url>` on Linux), where `<url>` is the state's `install_url`. Without `install_url` there is no page to open: say how its development build is loaded, as the `hint` says.
 2. End the turn, subscribed to the Tick. Do not read the state again and again, and do not ask the user to tell you when it connected.
@@ -62,7 +68,7 @@ When `connection` is `lost`, the browser in use (`browser`) was closed, or the c
 
 ## Choosing a browser
 
-The user decides which browser you work in. When it opens, the Tick takes the one they chose last if it is connected, or else the only one on this computer, or else, with none here, the only one on another computer if that computer has a name. In every other case they choose.
+The user decides which browser you work in. When it opens, the Tick takes the one they chose last if it is connected, or else the only one on this computer, or else, with none here, the only one on another computer if that computer has a name. In every other case they choose. While the state has `just_registered`, it waits for one on this computer before it takes or offers one on another.
 
 - When `connection` is `choose`, ask the user which of the `browsers` to use, by their `label`, then call `use_browser` with its `id` and `label`, copied as they are: the user may be asked to allow it, and reads the label there. When they cannot tell them apart, `show_browser` has one show its label in its own window. Two can have the same `id` on two computers: give `show_browser` the `label` too then. When `show_browser` fails with `not_shown`, the user sees no name: call `browsers` again. When two also have the same label (`label_ambiguous`), ask the user to give one of them another name in its extension.
 - One whose `label` begins with `another computer` is not taken again by itself after it went away: when it is back among the `browsers`, ask the user whether to go on in it.

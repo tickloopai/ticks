@@ -73,6 +73,10 @@ const REFUSED_RETRY: Duration = Duration::from_secs(10);
 /// How long after the first browser the others have to connect, so that one is not taken for the
 /// only one because it answered first.
 const SETTLE_TIME: Duration = Duration::from_millis(500);
+/// How long a browser of this computer has to connect after this run wrote its manifest, before one
+/// on another computer is taken or offered: the extension tries at most 30 seconds apart, and the
+/// browser then starts the host.
+pub const LOCAL_JOIN_TIME: Duration = Duration::from_secs(32);
 /// How long `use_browser` waits for the session to open.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a browser that went away is likely to come back by itself, as when its connection was
@@ -93,6 +97,11 @@ const SESSION_ROOM: usize = 1024;
 pub const LONG_WAIT: Duration = Duration::from_secs(60);
 /// What the state says once no extension has connected for `LONG_WAIT`.
 const LONG_WAIT_NOTE: &str = "No extension has connected for over a minute: Chrome, Chromium or Edge may not be open, the Tickloop extension may not be installed or enabled in it, or it is between tries, which come at most 30 seconds apart; opening the extension's side panel tries at once.";
+
+/// What the state says while browsers on other computers are held back for `LOCAL_JOIN_TIME`.
+const JUST_REGISTERED_NOTE: &str = "The native messaging host was registered only now, and the extension of a browser that is open here can take half a minute to find it. Wait for that first: ask the user nothing and do not offer the install page yet. If none connects, the browsers on other computers come next.";
+/// What `browsers` says meanwhile of those on other computers.
+const LOCAL_FIRST_NOTE: &str = "There are browsers on other computers, and one on this computer is likely to connect within half a minute. Wait for it, unless the user wants a browser on another computer: then call browsers with other_computers true.";
 
 /// What the state says while the user has to choose a browser.
 const CHOOSE_HINT: &str = "Ask the user to confirm which browser to use by label, then call use_browser with its id and label. When the user cannot tell them apart, show_browser has one show its label in its own window.";
@@ -408,6 +417,9 @@ pub struct Browser {
     in_use: Option<InUse>,
     /// Since when a browser said who it is while none is in use.
     found_at: Option<Instant>,
+    /// Until when a browser of this computer is expected to connect, as its manifest was only now
+    /// written. Those on other computers are held back until then.
+    local_expected_until: Option<Instant>,
     /// The user has to confirm a browser.
     must_choose: bool,
     choosing: Option<Choosing>,
@@ -432,6 +444,13 @@ pub struct Browser {
 impl Browser {
     pub fn new(catalog: Catalog, setup: Setup, last: LastBrowser) -> Self {
         let now = Instant::now();
+        let has_just_registered = setup
+            .registration
+            .iter()
+            .flatten()
+            .any(|entry| entry.status.is_just_written());
+        // Who chose a browser on another computer does not wait for one here.
+        let expects_local = has_just_registered && !last.is_remote();
         Self {
             catalog,
             setup,
@@ -448,6 +467,7 @@ impl Browser {
             look_at: now,
             in_use: None,
             found_at: None,
+            local_expected_until: expects_local.then(|| now + LOCAL_JOIN_TIME),
             must_choose: false,
             choosing: None,
             state: BrowserState::default(),
@@ -503,7 +523,7 @@ impl Browser {
                 message: message.clone(),
             },
             None if self.must_choose => Connection::Choose,
-            None if !self.links.is_empty() || !self.remote.browsers().is_empty() => {
+            None if !self.links.is_empty() || !self.remote_browsers().is_empty() => {
                 Connection::Connecting
             }
             None => match self.refusals.values().next() {
@@ -581,6 +601,21 @@ impl Browser {
             .filter(|absence| !matches!(absence, Absence::Connecting | Absence::NotServed))
     }
 
+    /// The browsers on other computers that can be used: none while one of this computer is expected.
+    fn remote_browsers(&self) -> &[BrowserInfo] {
+        if self.local_expected_until.is_some() {
+            &[]
+        } else {
+            self.remote.browsers()
+        }
+    }
+
+    /// Whether there are browsers on other computers that are left out while one of this computer is
+    /// expected.
+    fn holds_remote_back(&self) -> bool {
+        self.local_expected_until.is_some() && !self.remote.browsers().is_empty()
+    }
+
     /// The browsers connected now and how each is reached. One that can be reached both ways is
     /// there once: by the way the Tick uses it, or else as the one on this computer.
     fn reachable(&self) -> Vec<Reachable<'_>> {
@@ -594,8 +629,7 @@ impl Browser {
             })
         });
         let (used, others): (Vec<_>, Vec<_>) = self
-            .remote
-            .browsers()
+            .remote_browsers()
             .iter()
             .map(|browser| Reachable {
                 way: Way::Remote(browser.id.clone()),
@@ -1003,6 +1037,11 @@ impl Browser {
     /// connected. Once discovery settles, prefer the only local browser. With none here, take
     /// a sole remote browser only if its computer has a name.
     fn settle(&mut self, now: Instant) {
+        // Every other browser had that long to connect, so nothing more is waited for.
+        let has_waited_for_local = self
+            .local_expected_until
+            .take_if(|until| *until <= now)
+            .is_some();
         if self.in_use.is_some() {
             return;
         }
@@ -1023,7 +1062,8 @@ impl Browser {
             return;
         }
         let found_at = *self.found_at.get_or_insert(now);
-        if !self.has_every_local_said() || now < found_at + self.settle_time() {
+        let is_settled = has_waited_for_local || now >= found_at + self.settle_time();
+        if !self.has_every_local_said() || !is_settled {
             return;
         }
         let mut local = browsers.iter().filter(|browser| !browser.other_computer);
@@ -1185,6 +1225,9 @@ impl Browser {
             link.browser = Some(browser);
         }
         self.refusals.remove(way);
+        if !way.is_remote() {
+            self.local_expected_until = None;
+        }
         let answers = self.answer_namings(way);
         if way.is_remote() && !is_used {
             self.links.remove(way);
@@ -1381,6 +1424,9 @@ impl Browser {
                 ));
             }
         };
+        if asks_remote {
+            self.local_expected_until = None;
+        }
         self.remote.ask(now, asks_remote);
         if self.remote.has_answered() {
             return Ok(Some(self.listed(asks_remote)));
@@ -1394,12 +1440,18 @@ impl Browser {
         Ok(None)
     }
 
-    /// What `browsers` answers. Why there is none on another computer is told only when the call
-    /// asks for those, or none on this computer serves.
+    /// What `browsers` answers. Why there is none on another computer, or that there are some while
+    /// one of this computer is expected, is told only when the call asks for those, or none on this
+    /// computer serves.
     fn listed(&self, asks_remote: bool) -> Value {
         let mut answer = json!({"browsers": self.browsers()});
+        let note = if self.holds_remote_back() {
+            Some(LOCAL_FIRST_NOTE.to_owned())
+        } else {
+            self.remote.note()
+        };
         if (asks_remote || !self.has_local())
-            && let Some(note) = self.remote.note()
+            && let Some(note) = note
         {
             answer["other_computers"] = json!(note);
         }
@@ -1644,8 +1696,8 @@ impl Browser {
     }
 
     /// When something next runs out of time: a call, a choice, a question for the browsers, the wait
-    /// for a browser or for the one that went, the time browsers have to connect before one is
-    /// taken, or the answer on a tab.
+    /// for a browser, for one of this computer or for the one that went, the time browsers have to
+    /// connect before one is taken, or the answer on a tab.
     pub fn next_deadline(&self) -> Option<Instant> {
         let long_wait = self
             .waiting_since
@@ -1677,6 +1729,7 @@ impl Browser {
                     .values()
                     .filter_map(|link| link.handshake_deadline),
             )
+            .chain(self.local_expected_until)
             .chain(long_wait)
             .chain(long_lost)
             .chain(settled)
@@ -1815,14 +1868,22 @@ impl Browser {
         let mut data = json!({"connection": connection.name()});
         match &connection {
             Connection::Waiting => {
-                data["hint"] = if self.long_wait {
+                let note = if self.long_wait {
                     data["long_wait"] = json!(true);
-                    json!(relay::shorten(
-                        &format!("{LONG_WAIT_NOTE} {}", hint(&self.setup)),
-                        2 * relay::MAX_MESSAGE_CHARS
-                    ))
+                    Some(LONG_WAIT_NOTE)
+                } else if self.holds_remote_back() {
+                    data["just_registered"] = json!(true);
+                    Some(JUST_REGISTERED_NOTE)
                 } else {
-                    json!(hint(&self.setup))
+                    None
+                };
+                let hint = hint(&self.setup);
+                data["hint"] = match note {
+                    Some(note) => json!(relay::shorten(
+                        &format!("{note} {hint}"),
+                        2 * relay::MAX_MESSAGE_CHARS
+                    )),
+                    None => json!(hint),
                 };
                 if let Some(url) = EXTENSION_STORE_URL {
                     data["install_url"] = json!(url);
@@ -2590,15 +2651,24 @@ mod tests {
     const SESSION: &str = "hosted:4kqY8bXc2RnT0mWv7sLpQe";
 
     fn browser() -> (Browser, Catalog) {
+        opened_with(Vec::new(), LastBrowser::default())
+    }
+
+    /// A Tick that opened with the native messaging host registered as `registration` says, and with
+    /// `last` as the user's choice of before.
+    fn opened_with(
+        registration: Vec<registration::Entry>,
+        last: LastBrowser,
+    ) -> (Browser, Catalog) {
         let catalog = Catalog::default();
         let browser = Browser::new(
             catalog.clone(),
             Setup {
                 session: Session::new(Some(SESSION), Some(Path::new("/work/ticks")), 1),
                 socket_directory: PathBuf::from("/tmp/tick-browser-501"),
-                registration: Ok(Vec::new()),
+                registration: Ok(registration),
             },
-            LastBrowser::default(),
+            last,
         );
         (browser, catalog)
     }
@@ -5199,6 +5269,179 @@ mod tests {
         browser.receive(LIST, &list(&[desk()]), later);
         let mut again = reach(&mut browser, 2, "desk", later);
         assert_eq!(sent(&mut again), [open_afar()]);
+    }
+
+    /// A Tick whose user chose no browser yet, with Chrome's manifest as `status` says.
+    fn registered(status: registration::Status) -> Browser {
+        registered_after(status, LastBrowser::default())
+    }
+
+    fn registered_after(status: registration::Status, last: LastBrowser) -> Browser {
+        let chrome = registration::Entry {
+            browser: "Google Chrome",
+            manifest: PathBuf::from("/c/ai.tickloop.browser.json"),
+            status,
+        };
+        opened_with(vec![chrome], last).0
+    }
+
+    /// The browser `work` of this computer as its account lists it, before its extension knows what
+    /// the computer is called.
+    fn work_afar() -> Value {
+        let mut work = listed("work", "mini", "work");
+        work.as_object_mut().unwrap().remove("computer");
+        work
+    }
+
+    #[test]
+    fn after_the_first_registration_the_browser_of_this_computer_is_waited_for() {
+        for status in [
+            registration::Status::Written,
+            registration::Status::Replaced {
+                previous_path: Some("/old/tick-browser".into()),
+            },
+        ] {
+            let mut browser = registered(status);
+            let now = Instant::now();
+            hear_list(&mut browser, &list(&[work_afar()]), now);
+            for waited in [Duration::ZERO, SETTLE_TIME, Duration::from_secs(8)] {
+                browser.expire(now + waited);
+                assert!(browser.look_afar(now + waited).is_empty());
+                let data = browser.data();
+                assert_eq!(data["connection"], "waiting", "{waited:?}");
+                assert_eq!(data["just_registered"], true);
+                let hint = data["hint"].as_str().unwrap();
+                assert!(hint.starts_with(JUST_REGISTERED_NOTE), "{hint}");
+            }
+
+            // It joins at the extension's next try, and is taken as soon as ever.
+            let joined = now + Duration::from_secs(9);
+            let mut work = connect(&mut browser, 1, 1, "work", joined);
+            assert_eq!(browser.data()["connection"], "connecting");
+            assert_eq!(browser.next_deadline(), Some(joined + SETTLE_TIME));
+            browser.expire(joined + SETTLE_TIME);
+            assert_eq!(sent(&mut work), [open()]);
+            browser.receive(1, &hello(&[("read_page", false)]), joined + SETTLE_TIME);
+            let data = browser.data();
+            assert_eq!(data["connection"], "connected");
+            assert_eq!(
+                data["browser"],
+                json!({"id": "work", "label": "mini · Chrome · work"})
+            );
+        }
+    }
+
+    #[test]
+    fn without_a_browser_of_this_computer_those_elsewhere_are_offered_after_the_wait() {
+        let mut browser = registered(registration::Status::Written);
+        let now = Instant::now();
+        hear_list(&mut browser, &list(&[unnamed_desk()]), now);
+        let due = browser.next_deadline().expect("the wait has an end");
+        assert!(due > now + LOCAL_JOIN_TIME - Duration::from_secs(1));
+        assert!(due <= now + LOCAL_JOIN_TIME);
+        browser.expire(due - Duration::from_millis(1));
+        assert_eq!(browser.data()["connection"], "waiting");
+        browser.expire(due);
+        let data = browser.data();
+        assert_eq!(data["connection"], "choose");
+        assert_eq!(data["browsers"][0]["label"], UNNAMED_DESK);
+
+        // The only one of a named computer is taken then.
+        let mut browser = registered(registration::Status::Written);
+        hear_list(&mut browser, &list(&[desk()]), Instant::now());
+        let due = browser.next_deadline().unwrap();
+        browser.expire(due - Duration::from_millis(1));
+        assert_eq!(browser.connection(), Connection::Waiting);
+        browser.expire(due);
+        assert_eq!(browser.connection(), Connection::Connecting);
+        assert!(browser.is_remote());
+    }
+
+    #[test]
+    fn a_first_registration_is_told_only_while_a_browser_elsewhere_is_held_back() {
+        // Without one the state is that of any wait, with how to install the extension.
+        let mut browser = registered(registration::Status::Written);
+        let now = Instant::now();
+        let plain = browser.data();
+        assert_eq!(plain["connection"], "waiting");
+        assert_eq!(plain["hint"], hint(browser.setup()));
+        assert!(plain.get("just_registered").is_none());
+        hear_list(&mut browser, &absent("connecting"), now);
+        assert_eq!(browser.data(), plain);
+        browser.receive(LIST, &list(&[]), now);
+        assert!(browser.data().get("just_registered").is_none());
+        assert_eq!(browser.data()["hint"], plain["hint"]);
+
+        // The list has one a moment later.
+        let later = now + Duration::from_secs(3);
+        browser.receive(LIST, &list(&[unnamed_desk()]), later);
+        let data = browser.data();
+        assert_eq!(data["connection"], "waiting");
+        assert_eq!(data["just_registered"], true);
+        browser.expire(now + LOCAL_JOIN_TIME);
+        assert_eq!(browser.data()["connection"], "choose");
+
+        // One of this computer ends the plain wait as ever.
+        let mut browser = registered(registration::Status::Written);
+        let mut work = connect(&mut browser, 1, 1, "work", now);
+        browser.expire(now + SETTLE_TIME);
+        assert_eq!(sent(&mut work), [open()]);
+    }
+
+    #[test]
+    fn a_browser_elsewhere_that_was_chosen_last_is_taken_at_once_after_a_registration() {
+        let now = Instant::now();
+        let root = tempfile::tempdir().unwrap();
+        let mut last = LastBrowser::load(Some(root.path()));
+        last.choose(&at("studio", "desk")).unwrap();
+        let moved = registration::Status::Replaced {
+            previous_path: Some("/old/tick-browser".into()),
+        };
+        let mut browser = registered_after(moved, last);
+        hear_list(&mut browser, &list(&[desk()]), now);
+        let mut queued = reach(&mut browser, 1, "desk", now);
+        assert_eq!(sent(&mut queued), [open_afar()]);
+    }
+
+    #[test]
+    fn a_host_registered_before_makes_no_browser_elsewhere_wait() {
+        for status in [
+            registration::Status::Current,
+            registration::Status::Failed {
+                error: "read-only".into(),
+            },
+        ] {
+            let mut browser = registered(status);
+            assert!(browser.data().get("just_registered").is_none());
+            let now = Instant::now();
+            hear_list(&mut browser, &list(&[unnamed_desk()]), now);
+            assert_eq!(browser.next_deadline(), Some(now + SETTLE_TIME));
+            browser.expire(now + SETTLE_TIME);
+            assert_eq!(browser.data()["connection"], "choose");
+        }
+    }
+
+    #[test]
+    fn the_agent_gets_the_browsers_elsewhere_at_once_when_it_asks_for_them() {
+        let mut browser = registered(registration::Status::Written);
+        let now = Instant::now();
+        hear_list(&mut browser, &list(&[unnamed_desk()]), now);
+        // Asking which there are says that one of this computer comes first.
+        let (_, answer) = browser.call(request(1, BROWSERS_TOOL), now).unwrap();
+        assert_eq!(
+            answer.unwrap(),
+            json!({"browsers": [], "other_computers": LOCAL_FIRST_NOTE})
+        );
+        assert_eq!(browser.data()["connection"], "waiting");
+
+        let (_, answer) = browser.call(ask_for_others(2), now).unwrap();
+        let answer = answer.unwrap();
+        assert_eq!(answer["browsers"][0]["label"], UNNAMED_DESK);
+        assert!(answer.get("other_computers").is_none());
+        let choice = use_remote(3, "desk", UNNAMED_DESK);
+        assert!(browser.call(choice, now).is_none());
+        let mut queued = reach(&mut browser, 1, "desk", now);
+        assert_eq!(sent(&mut queued), [open_afar()]);
     }
 
     #[test]

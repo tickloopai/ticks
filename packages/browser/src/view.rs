@@ -855,7 +855,7 @@ mod tests {
         catalog::Catalog,
         last_browser::LastBrowser,
         socket::Unreachable,
-        tick::{Session, Setup, Way},
+        tick::{LOCAL_JOIN_TIME, Session, Setup, Way},
     };
 
     /// The sizes every card is checked at: 30 by its minimum rows, 40 by its minimum and 40 by its
@@ -1459,7 +1459,7 @@ mod tests {
             &mut browser,
             &json!({"type": "browsers", "account": {"id": "u_1", "name": "Ada"}, "browsers": [desk]}),
         );
-        settle(&mut browser);
+        browser.expire(Instant::now() + LOCAL_JOIN_TIME);
         let (outbound, _queued) = mpsc::unbounded_channel();
         browser.link(Way::Remote("desk".into()), DESK, outbound);
         for message in [
