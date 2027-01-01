@@ -187,6 +187,7 @@ fn descriptor(
 
 /// A digest of the browser in use and the tools as declared, in their order.
 fn revision(browser: Option<&Identity>, tools: &[TickTool]) -> String {
+    let browser = browser.map(|browser| (&browser.id, &browser.computer));
     let digest = Sha1::digest(serde_json::to_vec(&(browser, tools)).expect("tools serialize"));
     format!("{digest:x}")[..16].to_owned()
 }
@@ -257,6 +258,7 @@ mod tests {
         Identity {
             id: id.to_owned(),
             computer: Some(computer.to_owned()),
+            is_remote: false,
         }
     }
 

@@ -55,6 +55,8 @@ pub mod code {
     pub const PEER: &str = "peer";
     /// From the Daemon: the browser on another computer is not connected now.
     pub const NOT_LINKED: &str = "not_linked";
+    /// From the Daemon: the time of the call was over before it was sent to the browser.
+    pub const EXPIRED: &str = "expired";
 }
 
 /// A refusal: its `code` and the `message` shown for it.
@@ -344,30 +346,39 @@ pub enum ToTick<'a> {
     },
 }
 
-/// Which browser one is: what its extension calls itself, and the name of its computer when that is
-/// known. The id alone does not tell, as a browser profile copied to another computer keeps it.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+/// Which browser one is. What its extension calls itself does not tell alone, as a browser profile
+/// copied to another computer keeps that id.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Identity {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub computer: Option<String>,
+    /// It was never reached through a host on this computer, only through the Daemon.
+    #[serde(default)]
+    pub is_remote: bool,
 }
 
 impl Identity {
-    /// Whether both are one browser: the same id, and not known to be on two computers.
+    /// Whether both are certainly one browser: the same id, and both on this computer or on one
+    /// whose name is known of both.
     pub fn is_same(&self, other: &Self) -> bool {
-        let is_elsewhere = matches!(
-            (&self.computer, &other.computer),
-            (Some(here), Some(there)) if here != there
-        );
-        self.id == other.id && !is_elsewhere
+        let is_here = !self.is_remote && !other.is_remote;
+        let is_one_computer = self.computer.is_some() && self.computer == other.computer;
+        self.id == other.id && (is_here || is_one_computer)
     }
 
-    /// Takes the name of the computer from `other`, the same browser, when this lacks it.
+    /// Whether the browser behind a connection, known as this one, is still that when it is said to
+    /// be `now`. Another browser can take its place; only a name that was missing can come.
+    pub fn is_still(&self, now: &Self) -> bool {
+        self.id == now.id && (self.computer.is_none() || self.computer == now.computer)
+    }
+
+    /// Takes over what is known of the same browser from `other`.
     pub fn learn(&mut self, other: &Self) {
         if self.computer.is_none() {
             self.computer.clone_from(&other.computer);
         }
+        self.is_remote &= other.is_remote;
     }
 }
 
@@ -389,10 +400,11 @@ pub struct BrowserInfo {
 }
 
 impl BrowserInfo {
-    pub fn identity(&self) -> Identity {
+    pub fn identity(&self, is_remote: bool) -> Identity {
         Identity {
             id: self.id.clone(),
             computer: self.computer.clone(),
+            is_remote,
         }
     }
 
@@ -582,8 +594,10 @@ pub struct CallError {
 pub enum ToHost<'a> {
     /// To the Daemon, first: list the browsers on other computers on this connection.
     Browsers,
-    /// To the Daemon, first: be the host of this browser on another computer.
-    Browser(&'a Identity),
+    /// To the Daemon, first: be the host of the browser with this id in its list.
+    Browser {
+        id: &'a str,
+    },
     Open {
         protocol: u32,
         session: &'a str,
