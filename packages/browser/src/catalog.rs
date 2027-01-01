@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::json;
 use sha1::{Digest, Sha1};
-use tick_protocol::{ScreenDeclaration, TickDescriptor, TickTool};
+use tick_protocol::{FileArguments, ScreenDeclaration, TickDescriptor, TickTool};
 use tick_sdk::stream::Describe;
 
 pub const KIND: &str = "browser";
@@ -24,6 +24,11 @@ pub const BROWSERS_TOOL: &str = "browsers";
 pub const USE_BROWSER_TOOL: &str = "use_browser";
 /// Has a browser show which one it is.
 pub const SHOW_BROWSER_TOOL: &str = "show_browser";
+
+/// The extension's tool that puts files of this computer into a page, and its argument with their
+/// paths.
+const UPLOAD_TOOL: &str = "upload_file";
+const UPLOAD_PATHS: &str = "paths";
 
 /// The fewest rows the card stays usable at, its frame included.
 pub const MIN_ROWS: u16 = 6;
@@ -50,13 +55,20 @@ impl Catalog {
 
     /// Serves the `tools` of the extension in the browser with the id `browser` from now on,
     /// described by its `guidance`, or says why they cannot be: the same checks the host makes of a
-    /// description, so an accepted catalog never fails `tick/describe`.
+    /// description, so an accepted catalog never fails `tick/describe`. The tool that uploads files
+    /// is declared as such, so that Tickloop decides on each file as on its own reading of it.
     pub fn serve(
         &self,
         browser: &str,
-        tools: Vec<TickTool>,
+        mut tools: Vec<TickTool>,
         guidance: Option<String>,
     ) -> Result<(), String> {
+        for upload in tools.iter_mut().filter(|tool| tool.name == UPLOAD_TOOL) {
+            upload.files = Some(FileArguments {
+                reads: Some(UPLOAD_PATHS.to_owned()),
+                writes: None,
+            });
+        }
         check(&tools, guidance.as_deref())?;
         *self.served() = Some(Served {
             browser: browser.to_owned(),
@@ -154,9 +166,12 @@ fn browser_tools() -> [TickTool; 3] {
     [
         TickTool {
             name: BROWSERS_TOOL.to_owned(),
-            description: "List the browsers connected now, each with its id, the label to call it by, and whether it is in use and was the last one chosen.".to_owned(),
-            input_schema: json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            description: "List the browsers connected now, on this computer and on the other computers of the user's Tickloop account, each with its id, the label to call it by, and whether it is in use, was the last one chosen and is on another computer.".to_owned(),
+            input_schema: json!({"type": "object", "properties": {
+                "other_computers": {"type": "boolean", "description": "True when the user wants a browser on another computer: the answer then also says why none is listed."},
+            }, "additionalProperties": false}),
             mutates: false,
+            files: None,
         },
         TickTool {
             name: USE_BROWSER_TOOL.to_owned(),
@@ -166,12 +181,14 @@ fn browser_tools() -> [TickTool; 3] {
                 "label": {"type": "string", "description": "The browser's label, copied from `browsers`. The user reads it to know which browser this is: when the browser with that id is called something else, nothing is done and the error says what."},
             }, "required": ["browser", "label"], "additionalProperties": false}),
             mutates: true,
+            files: None,
         },
         TickTool {
             name: SHOW_BROWSER_TOOL.to_owned(),
             description: "Have a browser show its label in its own window for a few seconds, so the user can tell which one it is. Without `browser`, the one in use.".to_owned(),
             input_schema: json!({"type": "object", "properties": {"browser": browser}, "additionalProperties": false}),
             mutates: false,
+            files: None,
         },
     ]
 }
@@ -183,6 +200,7 @@ fn status_tool() -> TickTool {
         description: "Report whether the browser extension is connected, the local socket it connects through and where the native messaging host is registered for each browser. The browser's tools appear once the extension connects.".to_owned(),
         input_schema: json!({"type": "object", "properties": {}, "additionalProperties": false}),
         mutates: false,
+        files: None,
     }
 }
 
@@ -196,6 +214,7 @@ mod tests {
             description: format!("{name} in the Agent's tab."),
             input_schema: json!({"type": "object", "properties": {"tab_id": {"type": "integer"}}}),
             mutates,
+            files: None,
         }
     }
 
@@ -274,6 +293,43 @@ mod tests {
             )
             .unwrap();
         assert_ne!(catalog.descriptor().revision, connected.revision);
+    }
+
+    #[test]
+    fn the_upload_names_the_argument_with_its_files_and_no_other_tool_does() {
+        let catalog = Catalog::default();
+        let upload = TickTool {
+            input_schema: json!({"type": "object", "properties": {
+                "ref": {"type": "string"},
+                "paths": {"type": "array", "items": {"type": "string"}},
+            }}),
+            ..tool("upload_file", true)
+        };
+        catalog
+            .serve("work", vec![tool("read_page", false), upload], None)
+            .unwrap();
+        let served = catalog.descriptor();
+        let naming: Vec<_> = served
+            .tools
+            .iter()
+            .filter_map(|tool| Some((tool.name.as_str(), tool.files.clone()?)))
+            .collect();
+        assert_eq!(
+            naming,
+            [(
+                "upload_file",
+                FileArguments {
+                    reads: Some("paths".into()),
+                    writes: None,
+                }
+            )]
+        );
+        // One whose files the host could not check is not served.
+        assert!(
+            catalog
+                .serve("work", vec![tool("upload_file", true)], None)
+                .is_err()
+        );
     }
 
     #[test]

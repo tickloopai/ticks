@@ -13,15 +13,19 @@ The Tick `tick-browser browser` runs (`packages/browser`), one for each Tick Ins
 _Avoid_: browser extension, or extension alone, for the Tick
 
 **Native Host**:
-`tick-browser` as Chrome starts it for the extension (`chrome-extension://<id>/` as its first argument), the native messaging host `ai.tickloop.browser`. Each browser's serves a local socket of its own, which every Browser Tick connects to, and routes between its extension and each Browser Session in it.
+`tick-browser` as Chrome starts it for the extension (`chrome-extension://<id>/` as its first argument), the native messaging host `ai.tickloop.browser`. Each browser's serves a local socket of its own, which every Browser Tick connects to, and routes between its extension and each Browser Session in it. For a Remote Browser, Tickloop's Daemon stands in for it.
 _Avoid_: host, alone, which in Tickloop means the program that hosts a Tick Instance
+
+**Remote Browser**:
+A browser on another computer of the user's Tickloop account, which a Browser Tick reaches through Tickloop's Daemon on its own computer. One that serves a local socket here too is not remote unless the Tick already uses it that way.
+_Avoid_: cloud browser, since it is the user's own
 
 **Browser Session**:
 One Browser Tick's share of the browser, named by its Tick Instance identity: its own tab group, state, steps left to the user and calls in the extension, opened in the one browser the Tick uses and closed when the Tick goes. Several are open at once in one browser.
 _Avoid_: Chat, or session alone where Tickloop's own sessions could be meant
 
 **Relay Protocol**:
-The messages between the extension and the Native Host (such as `hello`, `update` and `call`) and between the Native Host and each Browser Tick (such as `browser`, `open` and `call`), with their own version, specified in `packages/browser/PROTOCOL.md`.
+The messages between the extension and the Native Host (such as `hello`, `update` and `call`) and between the Native Host and each Browser Tick (such as `browser`, `open` and `call`), which the Daemon speaks too for a Remote Browser, with their own version, specified in `packages/browser/PROTOCOL.md`.
 _Avoid_: Tick protocol, which is the one between a Tick and its host
 
 **Extension Catalog**:

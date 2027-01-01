@@ -14,6 +14,7 @@ use std::{
 };
 
 use serde_json::json;
+use tick_relay::{ServedSocket, frame, peer};
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt},
     net::{
@@ -26,12 +27,12 @@ use tokio::{
 };
 
 use crate::{
-    catalog, frame, is_allowed_origin, peer,
+    catalog, is_allowed_origin,
     relay::{
         self, BrowserInfo, FromExtension, FromTick, Hello, PROTOCOL, Refusal, ToExtension, ToTick,
         code,
     },
-    socket::{self, Listening},
+    socket,
 };
 
 /// How long the host waits before trying again to serve a socket, as when other browsers' hosts
@@ -131,7 +132,7 @@ struct Tick {
 struct Host {
     directory: PathBuf,
     hello: Option<Hello>,
-    listening: Option<Listening>,
+    listening: Option<ServedSocket>,
     /// When to try serving the socket again, while the `hello` is accepted and another host serves.
     retry: Option<Instant>,
     /// The code of the refusal last sent while trying to serve, so it is sent once.
@@ -477,6 +478,7 @@ impl Host {
             product: browser.map(|browser| browser.product.clone()),
             computer: self.computer.clone(),
             extension_version: hello.extension_version.clone(),
+            account: browser.and_then(|browser| browser.account.clone()),
         }
     }
 
@@ -533,13 +535,13 @@ pub async fn relay(
             },
             accepted = async {
                 match &host.listening {
-                    Some(listening) => listening.listener.accept().await,
+                    Some(listening) => listening.accept().await,
                     None => std::future::pending().await,
                 }
             } => match accepted {
                 // Accepting again at once would only fail again.
                 Err(_) => tokio::time::sleep(ACCEPT_RETRY).await,
-                Ok((stream, _)) => host.connect(stream, &tick_sender),
+                Ok(stream) => host.connect(stream, &tick_sender),
             },
             Some((tick, message)) = from_ticks.recv() => match message {
                 Some(message) => host.on_tick(tick, &message),

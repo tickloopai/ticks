@@ -10,5 +10,7 @@ mod native_visible_stdio;
 mod package;
 #[path = "../../../tests/package_skill.rs"]
 mod package_skill;
+#[path = "all/remote_browsers.rs"]
+mod remote_browsers;
 #[path = "all/support/mod.rs"]
 mod support;

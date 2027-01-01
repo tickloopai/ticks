@@ -120,12 +120,9 @@ async fn status_tells_a_serving_host_by_its_lock_without_connecting_to_it() {
     assert_eq!(status()["host_running"], true);
     // The host saw no connection, so no session opened.
     assert!(
-        tokio::time::timeout(
-            std::time::Duration::from_millis(200),
-            listening.listener.accept()
-        )
-        .await
-        .is_err()
+        tokio::time::timeout(std::time::Duration::from_millis(200), listening.accept())
+            .await
+            .is_err()
     );
     drop(listening);
     // A process another test forks at this moment holds a copy of the lock until it executes its

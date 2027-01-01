@@ -37,7 +37,8 @@ fn the_host_serves_the_socket_once_its_extension_is_accepted_and_routes_a_sessio
     // Nothing is served before the extension's hello.
     std::thread::sleep(Duration::from_millis(200));
     assert!(UnixStream::connect(directory.join("tick.sock")).is_err());
-    extension.send(&json!({"type": "hello", "protocol": 2, "extension_version": "0.2.0", "catalog": [], "anything": [1, 2]}));
+    extension.send(&json!({"type": "hello", "protocol": 2, "extension_version": "0.2.0", "catalog": [], "anything": [1, 2],
+        "browser": {"id": "b1", "product": "Chrome", "account": {"id": "u_1", "name": "Ada"}}}));
     extension.receive_welcome();
     let mode =
         |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
@@ -49,6 +50,7 @@ fn the_host_serves_the_socket_once_its_extension_is_accepted_and_routes_a_sessio
     let browser = read_message(&mut tick).unwrap();
     assert_eq!(browser["type"], "browser");
     assert_eq!(browser["extension_version"], "0.2.0");
+    assert_eq!(browser["account"], json!({"id": "u_1", "name": "Ada"}));
     write_message(
         &mut tick,
         &json!({"type": "open", "protocol": 2, "session": "hosted:a", "title": "ticks"}),
@@ -159,7 +161,7 @@ fn the_host_refuses_a_socket_directory_others_can_enter() {
         refused["message"]
             .as_str()
             .unwrap()
-            .contains("others cannot enter"),
+            .contains("grants group or other access"),
         "{refused}"
     );
     assert!(!directory.join("tick.sock").exists());

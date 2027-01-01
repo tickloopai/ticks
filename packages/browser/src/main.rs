@@ -86,6 +86,7 @@ async fn execute(cli: Cli) -> Result<()> {
             let mut status = tick::status_report(&tick::Setup {
                 session: tick::Session::current(),
                 socket_directory,
+                remote_socket_directory: socket::remote_directory(),
                 registration,
             });
             status["host_running"] = is_served.into();

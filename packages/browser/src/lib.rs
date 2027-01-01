@@ -4,12 +4,11 @@
 //! over a local socket. `PROTOCOL.md` describes the relay.
 
 pub mod catalog;
-pub mod frame;
 mod last_browser;
 pub mod native_host;
-mod peer;
 pub mod registration;
 pub mod relay;
+mod remote;
 pub mod socket;
 pub mod tick;
 mod view;
