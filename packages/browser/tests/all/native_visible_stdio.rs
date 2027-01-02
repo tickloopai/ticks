@@ -3,7 +3,10 @@
 use std::{
     fs::File,
     io::{BufRead, BufReader, Read, Write},
-    os::{fd::FromRawFd, unix::process::CommandExt},
+    os::{
+        fd::FromRawFd,
+        unix::{fs::DirBuilderExt, net::UnixListener, process::CommandExt},
+    },
     path::Path,
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex, mpsc},
@@ -11,15 +14,20 @@ use std::{
 };
 
 use serde_json::{Value, json};
+use tick_browser::EXTENSION_VERSION;
 
 use crate::support::{Extension, UTF8_LOCALE};
 
 const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
+const READ_INTERVAL: Duration = Duration::from_millis(10);
+/// The size of the card's terminal.
+const ROWS: u16 = 6;
+const COLUMNS: u16 = 30;
 
 /// `tick-browser browser` as its host launches it for the instance `instance`, in the directory
 /// `<home>/<title>`: a Tick Instance with the protocol on stdin/stdout and its view on the
 /// controlling terminal of a new session, which `screen` collects.
-fn hosted_browser(
+pub fn hosted_browser(
     home: &Path,
     socket_directory: &Path,
     instance: &str,
@@ -29,8 +37,8 @@ fn hosted_browser(
     std::fs::create_dir_all(&directory).unwrap();
     let (mut master, mut slave) = (0, 0);
     let mut size = libc::winsize {
-        ws_row: 6,
-        ws_col: 30,
+        ws_row: ROWS,
+        ws_col: COLUMNS,
         ws_xpixel: 0,
         ws_ypixel: 0,
     };
@@ -102,7 +110,7 @@ fn hosted_browser(
     (child, tty, receiver, screen)
 }
 
-fn frame_where(frames: &mpsc::Receiver<Value>, matches: impl Fn(&Value) -> bool) -> Value {
+pub fn frame_where(frames: &mpsc::Receiver<Value>, matches: impl Fn(&Value) -> bool) -> Value {
     loop {
         let frame = frames.recv_timeout(FRAME_TIMEOUT).unwrap();
         if matches(&frame) {
@@ -111,7 +119,7 @@ fn frame_where(frames: &mpsc::Receiver<Value>, matches: impl Fn(&Value) -> bool)
     }
 }
 
-fn request(child: &mut Child, id: u64, method: &str, params: Value) {
+pub fn request(child: &mut Child, id: u64, method: &str, params: Value) {
     writeln!(
         child.stdin.as_mut().unwrap(),
         "{}",
@@ -120,24 +128,71 @@ fn request(child: &mut Child, id: u64, method: &str, params: Value) {
     .unwrap();
 }
 
-fn describe(child: &mut Child, frames: &mpsc::Receiver<Value>, id: u64) -> Value {
+// A read that sees the new state is also a barrier: the SDK writes any update for it first.
+fn read_quietly(
+    child: &mut Child,
+    frames: &mpsc::Receiver<Value>,
+    id: u64,
+    ready: impl Fn(&Value) -> bool,
+) -> Value {
+    let deadline = Instant::now() + FRAME_TIMEOUT;
+    loop {
+        request(child, id, "tick/read", json!({}));
+        let frame = frames
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap();
+        assert_eq!(frame["id"], id, "unexpected notification: {frame}");
+        let data = &frame["result"]["data"];
+        if ready(data) {
+            return data.clone();
+        }
+        assert!(Instant::now() < deadline, "last state: {data}");
+        std::thread::sleep(READ_INTERVAL);
+    }
+}
+
+pub fn describe(child: &mut Child, frames: &mpsc::Receiver<Value>, id: u64) -> Value {
     request(child, id, "tick/describe", json!({}));
     frame_where(frames, |frame| frame["id"] == id)["result"].clone()
 }
 
-/// Waits until the terminal has shown `text`.
-fn wait_for_screen(screen: &Mutex<Vec<u8>>, text: &str) {
+/// Waits until what was written to the terminal `has` what a test looks for.
+fn wait_for(written: &Mutex<Vec<u8>>, wanted: &str, has: impl Fn(&[u8]) -> bool) {
     let deadline = Instant::now() + FRAME_TIMEOUT;
     while Instant::now() < deadline {
-        if String::from_utf8_lossy(&screen.lock().unwrap()).contains(text) {
+        if has(&written.lock().unwrap()) {
             return;
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+    let written = written.lock().unwrap();
     panic!(
-        "the screen never showed {text:?}: {:?}",
-        String::from_utf8_lossy(&screen.lock().unwrap())
+        "the terminal never had {wanted:?}. Its screen:\n{}\nWritten to it: {:?}",
+        terminal(&written).screen().contents(),
+        String::from_utf8_lossy(&written)
     );
+}
+
+/// Waits until the Tick has written the control sequence `sequence`.
+fn wait_for_sequence(written: &Mutex<Vec<u8>>, sequence: &str) {
+    wait_for(written, sequence, |written| {
+        String::from_utf8_lossy(written).contains(sequence)
+    });
+}
+
+/// Waits until the terminal's screen shows `text`. Only the cells that changed are written, so the
+/// text need not be in one piece in what was written.
+fn wait_for_screen(written: &Mutex<Vec<u8>>, text: &str) {
+    wait_for(written, text, |written| {
+        terminal(written).screen().contents().contains(text)
+    });
+}
+
+/// The terminal of [`hosted_browser`] once `written` was written to it.
+fn terminal(written: &[u8]) -> vt100::Parser {
+    let mut terminal = vt100::Parser::new(ROWS, COLUMNS, 0);
+    terminal.process(written);
+    terminal
 }
 
 fn wait_for_exit(child: &mut Child) {
@@ -152,11 +207,11 @@ fn wait_for_exit(child: &mut Child) {
     assert!(child.wait().unwrap().success());
 }
 
-fn hello() -> Value {
+pub fn hello() -> Value {
     json!({
         "type": "hello",
         "protocol": 2,
-        "extension_version": "0.2.0",
+        "extension_version": EXTENSION_VERSION,
         "catalog": [
             {"name": "read_page", "description": "Read a tab of the session's group.",
              "input_schema": {"type": "object", "properties": {"tab_id": {"type": "integer"}}, "required": ["tab_id"]},
@@ -172,20 +227,33 @@ fn hello() -> Value {
 fn browser(home: &Path, sockets: &Path) -> Extension {
     let mut extension = Extension::start(home, sockets);
     extension.send(&hello());
-    assert_eq!(
-        extension.receive(),
-        json!({"type": "welcome", "protocol": 2})
-    );
+    extension.receive_welcome();
     extension
 }
 
-fn update_where(frames: &mpsc::Receiver<Value>, connection: &str) -> Value {
+/// A browser named `name`, whose extension tells it by the id `id`.
+pub fn named_browser(home: &Path, sockets: &Path, id: &str, name: &str) -> Extension {
+    let mut extension = Extension::start(home, sockets);
+    let mut hello = hello();
+    hello["browser"] = json!({"id": id, "name": name, "product": "Chrome"});
+    extension.send(&hello);
+    extension.receive_welcome();
+    extension
+}
+
+/// Nothing arrives at `extension` in the time a Tick needs to look for browsers twice.
+pub fn assert_quiet(extension: &Extension) {
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(extension.try_receive(), None);
+}
+
+pub fn update_where(frames: &mpsc::Receiver<Value>, connection: &str) -> Value {
     frame_where(frames, |frame| {
         frame["method"] == "tick/update" && frame["params"]["data"]["connection"] == connection
     })
 }
 
-fn stop(child: &mut Child) {
+pub fn stop(child: &mut Child) {
     assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
     wait_for_exit(child);
 }
@@ -242,15 +310,15 @@ fn a_hosted_browser_waits_for_the_browser_then_relays_through_the_native_host_an
     assert!(!sockets.join("tick.sock").exists());
     wait_for_screen(&screen, "Waiting for the browser");
     // The card tells the host how many rows its content needs.
-    wait_for_screen(&screen, "\x1b]7777;tickloop;rows=");
+    wait_for_sequence(&screen, "\x1b]7777;tickloop;rows=");
     // The keys that move between cards are handed on to the host.
-    wait_for_screen(&screen, "\x1b]7777;tickloop;bubble=on\x07");
+    wait_for_sequence(&screen, "\x1b]7777;tickloop;bubble=on\x07");
     tty.write_all(b"\x1b[A\t").unwrap();
-    wait_for_screen(&screen, "\x1b]7777;tickloop;key=up\x07");
-    wait_for_screen(&screen, "\x1b]7777;tickloop;key=tab\x07");
+    wait_for_sequence(&screen, "\x1b]7777;tickloop;key=up\x07");
+    wait_for_sequence(&screen, "\x1b]7777;tickloop;key=tab\x07");
 
     // The browser opens: its native host serves, and the Tick opens its session there.
-    let mut extension = browser(home.path(), &sockets);
+    let mut extension = named_browser(home.path(), &sockets, "b1", "Work");
     assert_eq!(
         extension.receive(),
         json!({"type": "session_opened", "session": session, "title": "ticks"})
@@ -258,12 +326,16 @@ fn a_hosted_browser_waits_for_the_browser_then_relays_through_the_native_host_an
     extension.send(&json!({"type": "update", "session": session, "state": {
         "tabs": [{"id": 4, "title": "Example Domain", "url": "https://example.com/", "active": true}]
     }}));
-    let connected = frame_where(&frames, |frame| {
-        frame["method"] == "tick/update"
-            && frame["params"]["data"]["tabs"][0]["title"] == "Example Domain"
+    let connected = update_where(&frames, "connected");
+    let current = read_quietly(&mut child, &frames, 8, |data| {
+        data["tabs"][0]["title"] == "Example Domain"
     });
+    assert_eq!(current["tabs"][0]["id"], 4);
     assert_eq!(connected["params"]["data"]["connection"], "connected");
-    assert_eq!(connected["params"]["data"]["extension_version"], "0.2.0");
+    assert_eq!(
+        connected["params"]["data"]["extension_version"],
+        EXTENSION_VERSION
+    );
     let served = describe(&mut child, &frames, 3);
     let names: Vec<_> = served["tools"]
         .as_array()
@@ -271,9 +343,24 @@ fn a_hosted_browser_waits_for_the_browser_then_relays_through_the_native_host_an
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["read_page", "computer"]);
+    assert_eq!(
+        names,
+        [
+            "read_page",
+            "computer",
+            "browsers",
+            "use_browser",
+            "show_browser"
+        ]
+    );
     assert_ne!(served["revision"], before["revision"]);
     wait_for_screen(&screen, "Example Domain");
+    // A click on the tab's row, the first inside the frame, shows it in the browser.
+    tty.write_all(b"\x1b[<0;3;2M\x1b[<0;3;2m").unwrap();
+    assert_eq!(
+        extension.receive(),
+        json!({"type": "show_tab", "session": session, "tab_id": 4})
+    );
 
     // A call goes to the extension with the session, and its result comes back.
     request(
@@ -293,14 +380,14 @@ fn a_hosted_browser_waits_for_the_browser_then_relays_through_the_native_host_an
     // The extension reports the user navigating; the Agent is told.
     extension.send(&json!({"type": "update", "session": session, "state": {
         "tabs": [{"id": 4, "title": "IANA", "url": "https://www.iana.org/", "active": true}],
-        "last_event": "The user navigated tab 4 to https://www.iana.org/"
+        "last_event": "At 14:03:22 the user navigated tab 4 to https://www.iana.org/"
     }}));
     let navigated = frame_where(&frames, |frame| {
         frame["method"] == "tick/update" && frame["params"]["data"]["tabs"][0]["title"] == "IANA"
     });
     assert_eq!(
         navigated["params"]["data"]["last_event"],
-        "The user navigated tab 4 to https://www.iana.org/"
+        "At 14:03:22 the user navigated tab 4 to https://www.iana.org/"
     );
     assert!(
         navigated["params"]["seq"].as_u64().unwrap() > connected["params"]["seq"].as_u64().unwrap()
@@ -323,7 +410,7 @@ fn a_hosted_browser_waits_for_the_browser_then_relays_through_the_native_host_an
         if frame["id"] == 5 {
             unknown = Some(frame);
         } else if frame["method"] == "tick/update"
-            && frame["params"]["data"]["connection"] == "waiting"
+            && frame["params"]["data"]["connection"] == "lost"
         {
             gone = Some(frame);
         }
@@ -331,7 +418,7 @@ fn a_hosted_browser_waits_for_the_browser_then_relays_through_the_native_host_an
     let (unknown, gone) = (unknown.unwrap(), gone.unwrap());
     assert_eq!(unknown["error"]["code"], -32000);
     assert_eq!(unknown["error"]["data"]["code"], "outcome_unknown");
-    assert_eq!(gone["params"]["data"]["last_step"]["status"], "unknown");
+    assert!(gone["params"]["data"].get("tabs").is_none());
     // A call prepared against the extension's catalog is refused unrun.
     request(
         &mut child,
@@ -350,7 +437,7 @@ fn a_hosted_browser_waits_for_the_browser_then_relays_through_the_native_host_an
     assert!(!sockets.join("tick.sock").exists());
 
     // The browser opens again: the Tick, still running, opens its session there again.
-    let extension = browser(home.path(), &sockets);
+    let extension = named_browser(home.path(), &sockets, "b1", "Work");
     assert_eq!(extension.receive()["type"], "session_opened");
     update_where(&frames, "connected");
     assert_eq!(
@@ -367,6 +454,105 @@ fn a_hosted_browser_waits_for_the_browser_then_relays_through_the_native_host_an
     assert!(sockets.join("tick.sock").exists());
     assert!(extension.disconnect().success());
     assert!(!sockets.join("tick.sock").exists());
+}
+
+#[test]
+fn a_call_opens_a_tab_quietly_but_the_users_step_tab_close_and_disconnect_reach_the_agent() {
+    let home = tempfile::tempdir().unwrap();
+    let sockets = home.path().join("s");
+    let session = "hosted:quiet";
+    let mut extension = Extension::start(home.path(), &sockets);
+    let mut catalog = hello();
+    catalog["browser"] = json!({"id":"work","name":"Work","product":"Chrome"});
+    catalog["catalog"] = json!([
+        {"name":"tabs_manage", "description":"Open a tab.", "mutates":true,
+         "input_schema":{"type":"object","properties":{"action":{"type":"string"}},"required":["action"]}},
+        {"name":"leave_to_user", "description":"Leave a step to the user.", "mutates":false,
+         "input_schema":{"type":"object","properties":{"tab_id":{"type":"integer"},"step":{"type":"string"}},"required":["tab_id","step"]}}
+    ]);
+    extension.send(&catalog);
+    extension.receive_welcome();
+    let (mut child, _tty, frames, screen) = hosted_browser(home.path(), &sockets, session, "ticks");
+    assert_eq!(extension.receive()["session"], session);
+    let connected = update_where(&frames, "connected");
+    let revision = describe(&mut child, &frames, 1)["revision"].clone();
+    request(
+        &mut child,
+        2,
+        "tick/call",
+        json!({"tool":"tabs_manage","args":{"action":"create"},"revision":revision}),
+    );
+    let call = extension.receive_where(|message| message["type"] == "call");
+    assert_eq!(call["tool"], "tabs_manage");
+    extension.send(&json!({"type":"result","session":session,"id":call["id"],"ok":true,"result":"Opened tab 4"}));
+    assert_eq!(
+        frame_where(&frames, |frame| frame["id"] == 2)["result"],
+        "Opened tab 4"
+    );
+
+    let mut state =
+        json!({"tabs":[{"id":4,"title":"Shop","url":"https://shop.example/","active":true}]});
+    extension.send(&json!({"type":"update","session":session,"state":state}));
+    wait_for_screen(&screen, "Shop");
+    let data = read_quietly(&mut child, &frames, 3, |data| data["tabs"][0]["id"] == 4);
+    assert_eq!(data["tabs"], state["tabs"]);
+
+    state["tabs"][0]["title"] = json!("Checkout");
+    state["tabs"][0]["url"] = json!("https://shop.example/cart");
+    extension.send(&json!({"type":"update","session":session,"state":state}));
+    let page = read_quietly(&mut child, &frames, 4, |data| {
+        data["tabs"][0]["title"] == "Checkout"
+    });
+    assert_eq!(page["tabs"], state["tabs"]);
+
+    // The call can return before the extension reports the step.
+    request(
+        &mut child,
+        5,
+        "tick/call",
+        json!({"tool":"leave_to_user","args":{"tab_id":4,"step":"Pay"},"revision":revision}),
+    );
+    let leave = extension.receive_where(|message| message["type"] == "call");
+    assert_eq!(leave["tool"], "leave_to_user");
+    extension.send(&json!({"type":"result","session":session,"id":leave["id"],"ok":true,"result":"Left to user"}));
+    assert_eq!(
+        frames.recv_timeout(FRAME_TIMEOUT).unwrap()["result"],
+        "Left to user"
+    );
+    state["pending"] = json!([{"id":"s1","kind":"user_step","summary":"Pay","tab_id":4}]);
+    extension.send(&json!({"type":"update","session":session,"state":state}));
+    let data = read_quietly(&mut child, &frames, 6, |data| {
+        data["pending"][0]["id"] == "s1"
+    });
+    assert_eq!(data["tabs"], state["tabs"]);
+
+    state["last_event"] = json!("At 14:05:10 the user acted in tab 4");
+    extension.send(&json!({"type":"update","session":session,"state":state}));
+    let acted = update_where(&frames, "connected");
+    assert_eq!(
+        acted["params"]["seq"].as_u64(),
+        connected["params"]["seq"].as_u64().map(|seq| seq + 1),
+        "the quiet changes before it leave no gap"
+    );
+    assert_eq!(acted["params"]["data"]["pending"], state["pending"]);
+    assert_eq!(acted["params"]["data"]["last_event"], state["last_event"]);
+
+    state["pending"] = json!([]);
+    extension.send(&json!({"type":"update","session":session,"state":state}));
+    let done = update_where(&frames, "connected");
+    assert_eq!(done["params"]["data"]["pending"], json!([]));
+    assert_eq!(done["params"]["data"]["tabs"], state["tabs"]);
+
+    extension.send(&json!({"type":"update","session":session,"state":{"tabs":[],"last_event":"At 14:06:41 the user closed tab 4"}}));
+    let closed = update_where(&frames, "connected");
+    assert_eq!(
+        closed["params"]["data"]["last_event"],
+        "At 14:06:41 the user closed tab 4"
+    );
+    assert_eq!(closed["params"]["data"]["tabs"], json!([]));
+    assert!(extension.disconnect().success());
+    update_where(&frames, "lost");
+    stop(&mut child);
 }
 
 #[test]
@@ -401,10 +587,12 @@ fn two_sessions_use_one_browser_at_once() {
             "tabs": [{"id": 1, "title": title, "url": "https://example.com/", "active": true}]
         }}));
     }
-    for (frames, title) in [(&first_frames, "First"), (&second_frames, "Second")] {
-        frame_where(frames, |frame| {
-            frame["method"] == "tick/update" && frame["params"]["data"]["tabs"][0]["title"] == title
-        });
+    for (child, frames, title) in [
+        (&mut first, &first_frames, "First"),
+        (&mut second, &second_frames, "Second"),
+    ] {
+        let data = read_quietly(child, frames, 5, |data| data["tabs"][0]["title"] == title);
+        assert_eq!(data["tabs"][0]["id"], 1);
     }
     for (child, id) in [(&mut first, 2), (&mut second, 3)] {
         request(
@@ -491,12 +679,16 @@ fn the_chats_title_reaches_the_browser_and_the_card_names_the_session_as_the_bro
         &mut child,
         3,
         "tick/chat",
-        json!({"title": "Fix the login redirect"}),
+        json!({"title": "Fix the login redirect", "waiting": {"calls": 1}}),
     );
     frame_where(&frames, |frame| frame["id"] == 3);
     assert_eq!(
         extension.receive_where(|message| message["type"] == "chat_title"),
         json!({"type": "chat_title", "session": session, "chat_title": "Fix the login redirect"})
+    );
+    assert_eq!(
+        extension.receive(),
+        json!({"type": "waiting", "session": session, "where": "Tickloop Code"})
     );
 
     // The browser names the session; the card's title and the Tick's state use that name.
@@ -505,52 +697,140 @@ fn the_chats_title_reaches_the_browser_and_the_card_names_the_session_as_the_bro
         "label": "Fix the login redirect",
         "group_color": "green",
     }}));
-    let named = frame_where(&frames, |frame| {
-        frame["method"] == "tick/update" && frame["params"]["data"]["label"].is_string()
+    let named = read_quietly(&mut child, &frames, 4, |data| data["label"].is_string());
+    assert_eq!(named["label"], "Fix the login redirect");
+    assert_eq!(named["group_color"], "green");
+    wait_for_screen(&screen, "┌ ● Fix the login redirect ─");
+    // The dot takes the group's color.
+    wait_for(&screen, "a green dot", |written| {
+        let terminal = terminal(written);
+        let dot = terminal.screen().cell(0, 2).unwrap();
+        dot.contents() == "●" && dot.fgcolor() == vt100::Color::Idx(2)
     });
-    assert_eq!(named["params"]["data"]["label"], "Fix the login redirect");
-    assert_eq!(named["params"]["data"]["group_color"], "green");
-    // The terminal gets only the cells that changed, so the name arrives in pieces; the dot
-    // takes the group's color.
-    wait_for_screen(&screen, "\x1b[38;5;2;49m●");
-    wait_for_screen(&screen, "redirect ─");
 
     stop(&mut child);
     assert!(extension.disconnect().success());
 }
 
 #[test]
-fn a_second_browser_waits_while_the_first_serves_and_takes_over_when_it_closes() {
+fn of_two_browsers_the_agent_uses_the_chosen_one_and_never_the_other_by_itself() {
     let home = tempfile::tempdir().unwrap();
     let sockets = home.path().join("s");
-    let (mut child, _tty, frames, _screen) =
+    let work = named_browser(home.path(), &sockets, "id-work", "Work");
+    let personal = named_browser(home.path(), &sockets, "id-personal", "Personal");
+    let (mut child, _tty, frames, screen) =
         hosted_browser(home.path(), &sockets, "hosted:one", "ticks");
-    let chrome = browser(home.path(), &sockets);
-    assert_eq!(chrome.receive()["type"], "session_opened");
-    update_where(&frames, "connected");
 
-    // Edge's extension connects too; its host finds the socket served.
-    let mut edge = Extension::start(home.path(), &sockets);
-    edge.send(&hello());
-    assert_eq!(
-        edge.receive(),
-        json!({"type": "refused", "protocol": 2, "code": "busy", "message": "another browser is serving Tickloop; close it there to use this one"})
+    // Neither is taken: the user has to say which.
+    let choose = update_where(&frames, "choose");
+    let browsers = choose["params"]["data"]["browsers"].as_array().unwrap();
+    assert_eq!(browsers.len(), 2);
+    assert!(
+        browsers[1]["label"]
+            .as_str()
+            .unwrap()
+            .ends_with("Chrome · Personal")
     );
+    wait_for_screen(&screen, "Choose a browser");
+    let revision = describe(&mut child, &frames, 1)["revision"].clone();
+    request(
+        &mut child,
+        2,
+        "tick/call",
+        json!({"tool": "use_browser", "args": {"browser": "id-personal", "label": browsers[1]["label"]}, "revision": revision}),
+    );
+    assert_eq!(personal.receive()["type"], "session_opened");
+    let chosen = frame_where(&frames, |frame| frame["id"] == 2);
+    assert_eq!(chosen["result"]["browser"]["id"], "id-personal", "{chosen}");
+    assert_quiet(&work);
 
-    // Chrome closes: the Tick waits, Edge's host takes the socket, and the Tick opens its session
-    // there.
-    assert!(chrome.disconnect().success());
-    update_where(&frames, "waiting");
-    assert_eq!(edge.receive(), json!({"type": "welcome", "protocol": 2}));
-    assert_eq!(
-        edge.receive(),
-        json!({"type": "session_opened", "session": "hosted:one", "title": "ticks"})
-    );
-    update_where(&frames, "connected");
+    // It closes: the Tick says so and stays away from the other one.
+    assert!(personal.disconnect().success());
+    let lost = update_where(&frames, "lost");
+    assert_eq!(lost["params"]["data"]["browser"]["id"], "id-personal");
+    assert_quiet(&work);
+
+    // A Tick opened later takes the one chosen last, once it is there, and not the only one.
+    let personal = named_browser(home.path(), &sockets, "id-personal", "Personal");
+    assert_eq!(personal.receive()["session"], "hosted:one");
+    let (mut later, _later_tty, later_frames, _) =
+        hosted_browser(home.path(), &sockets, "hosted:two", "ticks");
+    update_where(&later_frames, "connected");
+    assert_eq!(personal.receive()["session"], "hosted:two");
+    assert_quiet(&work);
 
     stop(&mut child);
-    assert_eq!(edge.receive()["type"], "session_closed");
-    assert!(edge.disconnect().success());
+    stop(&mut later);
+    assert!(personal.disconnect().success());
+    assert!(work.disconnect().success());
+}
+
+#[test]
+fn a_host_that_was_running_before_an_update_deleted_its_program_still_works_with_a_new_tick() {
+    let home = tempfile::tempdir().unwrap();
+    let sockets = home.path().join("s");
+    let package = home.path().join("package");
+    std::fs::create_dir(&package).unwrap();
+    let program = package.join("tick-browser");
+    // Copied by another process: a program this one still had open for writing could not be run, and
+    // a child another test starts meanwhile would keep it open.
+    let copied = Command::new("cp")
+        .arg(env!("CARGO_BIN_EXE_tick-browser"))
+        .arg(&program)
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    let mut extension = Extension::start_program(&program, home.path(), &sockets);
+    extension.send(&hello());
+    extension.receive_welcome();
+
+    // As Tickloop updates a package: the old directory is moved aside, then deleted.
+    let aside = home.path().join("aside");
+    std::fs::rename(&package, &aside).unwrap();
+    std::fs::remove_dir_all(&aside).unwrap();
+
+    let (mut child, _tty, frames, _) =
+        hosted_browser(home.path(), &sockets, "hosted:updated", "ticks");
+    update_where(&frames, "connected");
+    assert_eq!(extension.receive()["type"], "session_opened");
+    stop(&mut child);
+    assert!(extension.disconnect().success());
+}
+
+#[test]
+fn a_host_of_before_the_check_is_named_with_what_to_do_once() {
+    let home = tempfile::tempdir().unwrap();
+    let sockets = home.path().join("s");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&sockets)
+        .unwrap();
+    // This test's own program serves the socket, without an entry in the directory.
+    let old = UnixListener::bind(sockets.join("tick.sock")).unwrap();
+    let (mut child, _tty, frames, _) = hosted_browser(home.path(), &sockets, "hosted:new", "ticks");
+    let refused = update_where(&frames, "refused");
+    let error = refused["params"]["data"]["error"].as_str().unwrap();
+    for part in [
+        "Reload the Tickloop extension",
+        "restart the browser, once",
+        "the extension is installed",
+    ] {
+        assert!(error.contains(part), "{error}");
+    }
+    // The Tick sent it nothing.
+    let (mut connection, _) = old.accept().unwrap();
+    let mut received = Vec::new();
+    connection.read_to_end(&mut received).unwrap();
+    assert!(received.is_empty());
+
+    // The browser restarts: its new host serves, and the Tick uses it.
+    drop((old, connection));
+    std::fs::remove_file(sockets.join("tick.sock")).unwrap();
+    let extension = browser(home.path(), &sockets);
+    update_where(&frames, "connected");
+    assert_eq!(extension.receive()["type"], "session_opened");
+    stop(&mut child);
+    assert!(extension.disconnect().success());
 }
 
 #[test]

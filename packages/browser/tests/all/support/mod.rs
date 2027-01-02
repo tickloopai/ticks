@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 pub const UTF8_LOCALE: &str = "en_US.UTF-8";
 /// The development extension, which the host serves.
@@ -18,7 +18,11 @@ pub const MESSAGE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// `tick-browser` with a clean environment and `home` as the user's home directory.
 pub fn tick_browser(home: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_tick-browser"));
+    tick_browser_at(Path::new(env!("CARGO_BIN_EXE_tick-browser")), home)
+}
+
+fn tick_browser_at(program: &Path, home: &Path) -> Command {
+    let mut command = Command::new(program);
     command.env_clear();
     command.env("PATH", std::env::var("PATH").unwrap_or_default());
     command.env("LANG", UTF8_LOCALE);
@@ -63,7 +67,16 @@ pub struct Extension {
 
 impl Extension {
     pub fn start(home: &Path, socket_directory: &Path) -> Self {
-        let mut host = tick_browser(home)
+        Self::start_program(
+            Path::new(env!("CARGO_BIN_EXE_tick-browser")),
+            home,
+            socket_directory,
+        )
+    }
+
+    /// The host as the `tick-browser` at `program` runs it.
+    pub fn start_program(program: &Path, home: &Path, socket_directory: &Path) -> Self {
+        let mut host = tick_browser_at(program, home)
             .arg(EXTENSION_ORIGIN)
             .arg("--socket-dir")
             .arg(socket_directory)
@@ -98,6 +111,18 @@ impl Extension {
         self.messages
             .recv_timeout(MESSAGE_TIMEOUT)
             .expect("the native host sent nothing in time")
+    }
+
+    /// The next message from the host, when one is there already.
+    pub fn try_receive(&self) -> Option<Value> {
+        self.messages.try_recv().ok()
+    }
+
+    /// Receives the host's `welcome`, which names the computer when it has a name.
+    pub fn receive_welcome(&self) {
+        let mut welcome = self.receive();
+        welcome.as_object_mut().unwrap().remove("computer");
+        assert_eq!(welcome, json!({"type": "welcome", "protocol": 2}));
     }
 
     /// Skips messages until one `matches`.

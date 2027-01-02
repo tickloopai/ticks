@@ -19,7 +19,7 @@ const EXAMPLES: &str = "Examples:
 
 Chrome starts `tick-browser chrome-extension://<id>/` itself as the native messaging host
 ai.tickloop.browser, which the Browser Tick registers when it opens. Each session opens its own
-Browser Tick, and they all use the one browser that serves.";
+Browser Tick, which uses the browser you chose last, or the only one connected.";
 
 const EXIT_CODES: &str = "Exit codes:
   0  success
@@ -35,7 +35,7 @@ const EXIT_CODES: &str = "Exit codes:
 struct Cli {
     #[command(flatten)]
     global: GlobalArgs,
-    /// The directory of the local socket the native host serves; for tests
+    /// The directory of the local sockets the native hosts serve; for tests
     #[arg(long, global = true, hide = true, value_name = "DIR")]
     socket_dir: Option<PathBuf>,
     #[command(subcommand)]
@@ -59,7 +59,7 @@ fn main() -> ExitCode {
     entry::run(execute)
 }
 
-/// The directory of the local socket: the one a test names, or the user's own.
+/// The directory of the local sockets: the one a test names, or the user's own.
 fn socket_directory(named: Option<PathBuf>) -> Result<PathBuf> {
     match named {
         Some(directory) => Ok(directory),
@@ -82,13 +82,13 @@ async fn execute(cli: Cli) -> Result<()> {
                 (_, Err(error)) => Err(format!("cannot find this program's path: {error}")),
             };
             let socket_directory = socket_directory(cli.socket_dir)?;
-            let socket = socket_directory.join(socket::SOCKET_NAME);
+            let is_served = socket::is_served(&socket_directory);
             let mut status = tick::status_report(&tick::Setup {
                 session: tick::Session::current(),
-                socket: socket.clone(),
+                socket_directory,
                 registration,
             });
-            status["host_running"] = socket::is_served(&socket_directory).into();
+            status["host_running"] = is_served.into();
             print_json(&status)
         }
         Command::Browser => {

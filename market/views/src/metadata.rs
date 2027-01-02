@@ -272,6 +272,7 @@ mod tests {
             description: String::new(),
             input_schema: serde_json::Value::Null,
             mutates,
+            files: None,
         }
     }
 

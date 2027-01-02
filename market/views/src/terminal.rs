@@ -1,7 +1,11 @@
 use crossterm::{
     cursor::{Hide, Show},
-    event::{Event, EventStream, KeyCode, KeyEvent, KeyModifiers},
+    event::{
+        Event, EventStream, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
+        MouseEventKind,
+    },
     execute,
+    style::Print,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
 use futures_util::{Stream, StreamExt};
@@ -19,6 +23,12 @@ static PANIC_TTY: std::sync::Mutex<Option<File>> = std::sync::Mutex::new(None);
 static PANIC_TERMIOS: std::sync::Mutex<Option<libc::termios>> = std::sync::Mutex::new(None);
 const INPUT_POLL_TIMEOUT_MS: i32 = 50;
 const ESCAPE_SEQUENCE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(35);
+
+/// Asks the terminal to report presses and releases of the mouse buttons and the wheel, as SGR
+/// reports, and no motion. A Tick that acts on clicks writes it once it entered its session, which
+/// takes it back at its end.
+pub const CLICKS_ON: &str = "\x1b[?1000h\x1b[?1006h";
+const CLICKS_OFF: &str = "\x1b[?1006l\x1b[?1000l";
 
 pub struct TerminalSession {
     pub terminal: Terminal<crate::viewport::ViewportBackend<CrosstermBackend<Stdout>>>,
@@ -69,7 +79,7 @@ impl VisibleTerminalSession {
             EnterAlternateScreen,
             Hide,
             crossterm::event::EnableFocusChange,
-            crossterm::style::Print(crate::viewport::BUBBLING_ON)
+            Print(crate::viewport::BUBBLING_ON)
         ) {
             let _ = unsafe { libc::tcsetattr(fd, libc::TCSANOW, &original_termios) };
             return Err(error.into());
@@ -92,6 +102,7 @@ impl Drop for VisibleTerminalSession {
             unsafe { libc::tcsetattr(self.tty.as_raw_fd(), libc::TCSANOW, &self.original_termios) };
         let _ = execute!(
             self.terminal.backend_mut(),
+            Print(CLICKS_OFF),
             crossterm::event::DisableFocusChange,
             LeaveAlternateScreen,
             Show
@@ -152,9 +163,14 @@ fn install_panic_hook() {
                         let _ =
                             unsafe { libc::tcsetattr(tty.as_raw_fd(), libc::TCSANOW, original) };
                     }
-                    let _ = execute!(tty, LeaveAlternateScreen, Show);
+                    let _ = execute!(tty, Print(CLICKS_OFF), LeaveAlternateScreen, Show);
                 } else {
-                    let _ = execute!(std::io::stdout(), LeaveAlternateScreen, Show);
+                    let _ = execute!(
+                        std::io::stdout(),
+                        Print(CLICKS_OFF),
+                        LeaveAlternateScreen,
+                        Show
+                    );
                 }
             }
             previous(info);
@@ -169,7 +185,12 @@ impl Drop for TerminalSession {
             let _ = disable_raw_mode();
         }
         if self.alternate {
-            let _ = execute!(self.terminal.backend_mut(), LeaveAlternateScreen, Show);
+            let _ = execute!(
+                self.terminal.backend_mut(),
+                Print(CLICKS_OFF),
+                LeaveAlternateScreen,
+                Show
+            );
         }
     }
 }
@@ -270,7 +291,18 @@ pub fn visible_input_events()
                         return;
                     }
                 }
-                let event = if !escape.is_empty() {
+                let event = if escape.starts_with(MOUSE_REPORT) {
+                    escape.push(*byte);
+                    match mouse_report(&escape) {
+                        MouseReport::Partial => None,
+                        MouseReport::Event(event) => Some(Event::Mouse(event)),
+                        MouseReport::Dropped => {
+                            escape.clear();
+                            escape_started = None;
+                            None
+                        }
+                    }
+                } else if !escape.is_empty() {
                     escape.push(*byte);
                     match escape.as_slice() {
                         b"\x1b[A" => {
@@ -398,6 +430,79 @@ pub fn visible_input_events()
     }
 }
 
+/// How an SGR mouse report starts: `ESC [ < code ; column ; row`, then `M` for a press or `m` for a
+/// release.
+const MOUSE_REPORT: &[u8] = b"\x1b[<";
+/// Longer than any report of three 16-bit numbers.
+const MAX_MOUSE_REPORT_BYTES: usize = 24;
+const MOUSE_SHIFT: u16 = 4;
+const MOUSE_ALT: u16 = 8;
+const MOUSE_CONTROL: u16 = 16;
+const MOUSE_WHEEL_UP: u16 = 64;
+const MOUSE_WHEEL_DOWN: u16 = 65;
+
+#[derive(Debug, PartialEq, Eq)]
+enum MouseReport {
+    /// More bytes are to come.
+    Partial,
+    Event(MouseEvent),
+    /// Not a report of a button or the wheel, such as one of motion.
+    Dropped,
+}
+
+/// Reads what `report`, which starts with [`MOUSE_REPORT`], holds so far.
+fn mouse_report(report: &[u8]) -> MouseReport {
+    let Some((&end, numbers)) = report[MOUSE_REPORT.len()..].split_last() else {
+        return MouseReport::Partial;
+    };
+    let is_press = match end {
+        b'M' => true,
+        b'm' => false,
+        b'0'..=b'9' | b';' if report.len() < MAX_MOUSE_REPORT_BYTES => {
+            return MouseReport::Partial;
+        }
+        _ => return MouseReport::Dropped,
+    };
+    let numbers: Option<Vec<u16>> = std::str::from_utf8(numbers).ok().and_then(|numbers| {
+        numbers
+            .split(';')
+            .map(|number| number.parse().ok())
+            .collect()
+    });
+    let Some(&[code, column, row]) = numbers.as_deref() else {
+        return MouseReport::Dropped;
+    };
+    let mut modifiers = KeyModifiers::NONE;
+    for (bit, modifier) in [
+        (MOUSE_SHIFT, KeyModifiers::SHIFT),
+        (MOUSE_ALT, KeyModifiers::ALT),
+        (MOUSE_CONTROL, KeyModifiers::CONTROL),
+    ] {
+        modifiers.set(modifier, code & bit != 0);
+    }
+    let button = |button| {
+        if is_press {
+            MouseEventKind::Down(button)
+        } else {
+            MouseEventKind::Up(button)
+        }
+    };
+    let kind = match code & !(MOUSE_SHIFT | MOUSE_ALT | MOUSE_CONTROL) {
+        0 => button(MouseButton::Left),
+        1 => button(MouseButton::Middle),
+        2 => button(MouseButton::Right),
+        MOUSE_WHEEL_UP => MouseEventKind::ScrollUp,
+        MOUSE_WHEEL_DOWN => MouseEventKind::ScrollDown,
+        _ => return MouseReport::Dropped,
+    };
+    MouseReport::Event(MouseEvent {
+        kind,
+        column: column.saturating_sub(1),
+        row: row.saturating_sub(1),
+        modifiers,
+    })
+}
+
 /// Whether the hosted Tick's card has the user's focus, as the host last reported it; a card
 /// starts without it.
 static TERMINAL_FOCUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -448,4 +553,72 @@ fn open_controlling_tty() -> std::io::Result<File> {
             }
             Ok(tty)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event(kind: MouseEventKind, column: u16, row: u16, modifiers: KeyModifiers) -> MouseReport {
+        MouseReport::Event(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers,
+        })
+    }
+
+    #[test]
+    fn an_sgr_report_is_a_press_a_release_or_a_turn_of_the_wheel_at_its_cell() {
+        let left = MouseButton::Left;
+        for (report, expected) in [
+            (
+                "\x1b[<0;12;3M",
+                event(MouseEventKind::Down(left), 11, 2, KeyModifiers::NONE),
+            ),
+            (
+                "\x1b[<0;12;3m",
+                event(MouseEventKind::Up(left), 11, 2, KeyModifiers::NONE),
+            ),
+            (
+                "\x1b[<18;1;1M",
+                event(
+                    MouseEventKind::Down(MouseButton::Right),
+                    0,
+                    0,
+                    KeyModifiers::CONTROL,
+                ),
+            ),
+            (
+                "\x1b[<65;300;40M",
+                event(MouseEventKind::ScrollDown, 299, 39, KeyModifiers::NONE),
+            ),
+        ] {
+            assert_eq!(mouse_report(report.as_bytes()), expected, "{report:?}");
+            // Every part of it on the way waits for the rest.
+            for length in MOUSE_REPORT.len()..report.len() {
+                assert_eq!(
+                    mouse_report(&report.as_bytes()[..length]),
+                    MouseReport::Partial
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_report_of_motion_or_a_broken_one_is_dropped() {
+        for report in [
+            "\x1b[<32;5;5M",
+            "\x1b[<0;5M",
+            "\x1b[<0;5;99999M",
+            "\x1b[<0;5;x",
+            "\x1b[<000000000000000000000",
+        ] {
+            assert_eq!(
+                mouse_report(report.as_bytes()),
+                MouseReport::Dropped,
+                "{report:?}"
+            );
+        }
+    }
 }

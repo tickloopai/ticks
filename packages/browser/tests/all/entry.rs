@@ -23,7 +23,7 @@ fn help_names_the_tick_status_describe_and_the_native_host() {
 }
 
 #[test]
-fn describe_offers_only_status_before_the_extension_connects() {
+fn describe_offers_only_the_ticks_own_tools_before_the_extension_connects() {
     let home = tempfile::tempdir().unwrap();
     let (code, stdout, stderr) = run(tick_browser(home.path()).arg("describe"));
     assert_eq!(code, 0, "{stderr}");
@@ -35,9 +35,12 @@ fn describe_offers_only_status_before_the_extension_connects() {
         browser["screen"],
         serde_json::json!({"min_rows": 6, "max_rows": 12})
     );
-    assert_eq!(browser["tools"][0]["name"], "status");
-    assert_eq!(browser["tools"][0]["mutates"], false);
-    assert_eq!(browser["tools"].as_array().unwrap().len(), 1);
+    let tools = browser["tools"].as_array().unwrap();
+    let names: Vec<_> = tools.iter().map(|tool| &tool["name"]).collect();
+    assert_eq!(names, ["status", "browsers", "use_browser", "show_browser"]);
+    for tool in tools {
+        assert_eq!(tool["mutates"], tool["name"] == "use_browser", "{tool}");
+    }
 }
 
 #[test]
@@ -53,7 +56,7 @@ fn the_socket_path_does_not_follow_the_environment() {
         let (code, stdout, stderr) = run(&mut command);
         assert_eq!(code, 0, "{stderr}");
         let status: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-        status["socket"].as_str().unwrap().to_owned()
+        status["socket_directory"].as_str().unwrap().to_owned()
     };
     let plain = socket(&[]);
     let shell = socket(&[
@@ -61,7 +64,7 @@ fn the_socket_path_does_not_follow_the_environment() {
         ("XDG_RUNTIME_DIR", elsewhere.path()),
     ]);
     assert_eq!(plain, shell);
-    assert!(plain.ends_with("/tick.sock"), "{plain}");
+    assert!(plain.contains("/tick-browser-"), "{plain}");
     assert!(
         !plain.starts_with(elsewhere.path().to_str().unwrap()),
         "{plain}"
@@ -80,6 +83,10 @@ fn status_reports_the_registration_without_writing_it() {
     assert_eq!(status["registration"], serde_json::json!([]));
     assert_eq!(status["host_running"], false);
     assert_eq!(status["host_name"], "ai.tickloop.browser");
+    assert_eq!(
+        status["expected_extension_version"],
+        tick_browser::EXTENSION_VERSION
+    );
 
     #[cfg(target_os = "macos")]
     let chrome = home
@@ -113,12 +120,9 @@ async fn status_tells_a_serving_host_by_its_lock_without_connecting_to_it() {
     assert_eq!(status()["host_running"], true);
     // The host saw no connection, so no session opened.
     assert!(
-        tokio::time::timeout(
-            std::time::Duration::from_millis(200),
-            listening.listener.accept()
-        )
-        .await
-        .is_err()
+        tokio::time::timeout(std::time::Duration::from_millis(200), listening.accept())
+            .await
+            .is_err()
     );
     drop(listening);
     // A process another test forks at this moment holds a copy of the lock until it executes its
