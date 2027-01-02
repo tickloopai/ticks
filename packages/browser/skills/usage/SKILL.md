@@ -30,7 +30,7 @@ A tab the user closed is their decision. When a `TickUpdate` comes because of th
 | `connection` | What to do |
 | --- | --- |
 | `connected` | Work: see "Calling the tools" |
-| `connecting` | Subscribe as above and wait for the next connection state |
+| `connecting` | Wait: see "Waiting for an update" |
 | `waiting` | No browser is connected: see "Waiting for the browser" |
 | `choose` | The user must confirm a browser: see "Choosing a browser" |
 | `lost` | The browser in use went away: see "When the browser goes away" |
@@ -46,13 +46,13 @@ Once connected, the state has the `browser` in use, the `tabs` in the Agent's gr
 
 When `connection` is `waiting`, do not stop and hand the task back.
 
-With `just_registered`, there is a browser on another computer, but the extension of one that is open here can take half a minute to connect for the first time. Say in one sentence that you are waiting for the browser, ask nothing, do not offer the install page, and end the turn, subscribed to the Tick. Go by the state of the next `TickUpdate`.
+With `just_registered`, there is a browser on another computer, but the extension of one that is open here can take half a minute to connect for the first time. Say in one sentence that you are waiting for the browser, ask nothing, do not offer the install page, and wait by the steps in "Waiting for an update".
 
 Without it:
 
 1. Tell the user in one sentence that you are waiting for Chrome, Chromium or Edge with the Tickloop extension, and ask whether you should open the extension's install page in case it is not installed yet. Open it only once the user agrees, with `Bash` (`open <url>` on macOS, `xdg-open <url>` on Linux), where `<url>` is the state's `install_url`. Without `install_url` there is no page to open: say how its development build is loaded, as the `hint` says.
-2. End the turn, subscribed to the Tick. Do not read the state again and again, and do not ask the user to tell you when it connected.
-3. When a `TickUpdate` shows `connected`, carry on with the user's task where it was, without asking again.
+2. Wait by the steps in "Waiting for an update". Do not ask the user to tell you when it connected.
+3. When the state shows `connected`, carry on with the user's task where it was, without asking again.
 4. When it shows `long_wait` (no browser for over a minute), ask the user, with the likely reasons the `hint` gives. If you have not offered the install page yet, offer it now.
 
 `other_computers`, when the state has it, says why no browser on another computer can be used, such as that the user is not signed in to Tickloop here (`/login`). Mention it when the user has no browser on this computer or wants one on another.
@@ -61,8 +61,8 @@ Without it:
 
 When `connection` is `lost`, the browser in use (`browser`) was closed, or the connection to its computer was lost, which is often over in seconds. The Tick goes on by itself only in what is certainly the same browser, connected the same way as before. The `hint` says whether it waits for that or the user has to choose again.
 
-1. Do what needs no browser, or end the turn, subscribed to the Tick. Do not repeat an action, and do not take another browser.
-2. When a `TickUpdate` shows `connected`, read the page before you go on: what you did last may or may not have taken effect.
+1. Do what needs no browser, or wait by the steps in "Waiting for an update". Do not repeat an action, and do not take another browser.
+2. When the state shows `connected`, read the page before you go on: what you did last may or may not have taken effect.
 3. When it shows `long_wait`, tell the user which browser is gone, and end the turn.
 4. When the `hint` says that the user has to choose again or that the browser is connected another way, tell them that `browser` was lost and which `browsers` are there, and ask. Call `use_browser` only with their answer, also when the label is the same: the tabs and a stop from before do not come along.
 
@@ -84,7 +84,7 @@ Use `TickDescribe` once after the browser connected, and work from that answer. 
 
 Then use `TickCall`. An action's receipt is its check, and it says what changed: read the page or the state again only when you need something the receipt does not say. Tickloop asks for approval in this Chat. Older extensions may also ask in the browser. For `waiting_for_approval`, tell the user what needs approval and pass along the link in the error if present. Wait for their decision.
 
-A step that is the user's own is marked with the extension's `leave_to_user`. It stays in `pending`, and on the page, until your next call that works in that tab or the tab closes. If you need to wait, subscribe after that call to `leave_to_user` as described above.
+A step that is the user's own is marked with the extension's `leave_to_user`. It stays in `pending`, and on the page, until your next call that works in that tab or the tab closes. If you need to wait, do so after that call to `leave_to_user`, by the steps in "Waiting for an update".
 
 When the user stops work (`stopped`), stop and ask how to go on, even with `not_run`. When the error says that Resume is needed, tell the user what it says, and do not try again before they say they pressed it. Otherwise `not_run` means the call did nothing and you may repeat it if still needed. For other errors check the `code`.
 
